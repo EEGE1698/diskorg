@@ -1,9 +1,68 @@
-# diskorg
+# diskorg — 多硬碟整理系統
 
-Python disk-cataloguing tool: multi-disk catalogue, SMART health data, archive indexing. No network upload of user data.
+把 5～8 顆外接硬碟掃進一份編目（SQLite），之後在本機分析、去重、規劃搬移。
+目前完成第①段（讀檔、編目）：對你的硬碟只讀，一個檔案都不寫、不搬、不刪。
+整套系統沒有刪除鍵，所有內容都是移動和複製。資料不上傳。
 
-- Main tree: v0.9.4 (newest packaged release).
-- `archive/`: packaged releases v0.2 – v0.9.2.
-- `docs/`: debug reports.
+## 狀態
 
-Excluded on purpose: `data_z/` and `exports_z/` (local catalogue database and exports — user data, never committed).
+- 程式碼：v0.9.4（主目錄，`diskorg/__init__.py` 的版本號）。
+- 文件：寫到 v0.9.6（首頁列出插著的碟，打編號就開始）。
+- v0.9.5、v0.9.6 的程式碼與壓縮包還沒放進這個 repo。
+- 全量掃描重要的碟之前，先做 [docs/真機驗證清單.md](docs/真機驗證清單.md)。
+
+## 怎麼用
+
+Windows 11、Python 3.10 以上。ffmpeg、7-Zip、ExifTool、smartmontools 要自己裝（程式不自動安裝任何東西）。
+
+1. 雙擊 `開始.bat`（要讀 SMART 用 `開始（系統管理員）.bat`）。
+2. 第一次會問要不要準備執行環境（建 `.venv`、裝 Pillow 與 pillow-heif）。
+3. 進入程式後，主選單上方會列出「接下來建議做」，照著走。
+
+完整步驟與查錯表：[docs/使用與交接步驟.md](docs/使用與交接步驟.md)。
+補充設定：[docs/安裝細節與常見問題.md](docs/安裝細節與常見問題.md)。
+
+## 目錄
+
+| 路徑 | 內容 |
+|---|---|
+| `diskorg/` | 程式本體 |
+| `tests/` | 測試，執行 `py tests\run_all.py` |
+| `scripts/` | 啟動與環境準備 |
+| `archive/` | 打包過的舊版壓縮檔，v0.2 – v0.9.2（中間有缺號） |
+| `docs/` | 文件，見下 |
+
+刻意不放進 repo：`data_z/` 與 `exports_z/`（本機編目資料庫與匯出，是使用者資料）。
+
+## 文件時間軸
+
+日期是這份文件在 Claude 專案裡的建立時間（UTC），commit 日期照這個設。
+2026-09 的六份文件在初始 commit 裡已經是同樣內容，沒有各自的 commit，時間看這張表。
+
+| 日期 | 文件 | 內容 |
+|---|---|---|
+| 2026-09-14 | [DECISION_健康判定與分配](docs/DECISION_健康判定與分配.md) | 危險的碟不是不能用，只是不放「弄丟就再也拿不到」的資料 |
+| 2026-09-16 | [借鏡_TreeSize_Free](docs/借鏡_TreeSize_Free.md) | 與 TreeSize Free 4.8.1 的功能對照，重疊度與可借鏡之處 |
+| 2026-09-16 | [整合計畫](docs/整合計畫.md) | 以需求為導向的施工順序（N1～N6），每項寫差異、漏了什麼、犧牲了什麼 |
+| 2026-09-21 | [決定_沒有刪除鍵](docs/決定_沒有刪除鍵.md) | 整套系統的原則：所有內容都是移動和複製 |
+| 2026-09-22 | [需求規格_v2](docs/需求規格_v2.md) | 第①段實作依據的原始需求：硬體、流程、分類、去重、備份、排程 |
+| 2026-09-22 | [需求規格_v3](docs/需求規格_v3.md) | v2 的增補：編目備份、份數目標、相似檔案、已評估不採用的項目 |
+| 2026-10-01 | [開發進度與設計原則](docs/開發進度與設計原則.md) | 使用者已定案的方向、設計原則、各版進度（v0.9.6） |
+| 2026-10-01 | [使用與交接步驟](docs/使用與交接步驟.md) | 不用 Claude 也能照做的使用步驟、查錯表、交接說明（v0.9.6） |
+| 2026-10-01 | [真機驗證清單](docs/真機驗證清單.md) | 只有在真的 Windows 與真的硬碟上才驗得到的項目 |
+
+檔名沿用壓縮包裡的名稱（程式與測試會引用），所以和 Claude 專案裡不同的兩份是：
+`DECISION_健康判定與分配.md`（專案內：決定_健康判定與分配）、
+`開發進度與設計原則.md`（專案內：多硬碟整理系統_開發進度）。
+
+### 隨 v0.9.4 程式碼一起的文件
+
+這些在 Claude 專案裡沒有對應版本，維持原樣。
+
+| 文件 | 內容 |
+|---|---|
+| [技術說明](docs/技術說明.md) | 每個功能做到哪裡、設計理由、資料放哪、怎麼跑測試、已知限制 |
+| [版本紀錄](docs/版本紀錄.md) | 每一版改了什麼、為什麼改（到 v0.9.4） |
+| [安裝細節與常見問題](docs/安裝細節與常見問題.md) | 雙擊「開始」之後發生什麼事、各種狀況怎麼處理 |
+| [修正報告/](docs/修正報告/) | 每一版的 DEBUG_REPORT，v0.3 – v0.9.4 |
+| [diskorg_DEBUG_REPORT](docs/diskorg_DEBUG_REPORT.md)、[v0.4](docs/diskorg_DEBUG_REPORT-v0.4.md) | 早期的修正報告（兩份標題都寫 v0.2） |
