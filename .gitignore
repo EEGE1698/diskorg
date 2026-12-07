@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+data_z/
+exports_z/
+*.db
+*.sqlite3

@@ -1,0 +1,4 @@
+  (English) The program's Python environment (the .venv folder) does not work any more,
+  usually because Python was removed or upgraded on this computer.
+  Rename the .venv folder (for example to .venv_old), then double-click the
+  start file again: it will prepare a new one.

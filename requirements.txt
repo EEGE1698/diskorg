@@ -1,0 +1,4 @@
+# Only two Python packages are needed; everything else uses external tools.
+# Keep this file ASCII: pip reads it with the Windows code page (cp950).
+Pillow>=10.0.0
+pillow-heif>=0.16.0

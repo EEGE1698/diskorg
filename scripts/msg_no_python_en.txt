@@ -1,0 +1,4 @@
+  (English) Python 3.10 or newer was not found on this computer.
+  Install it in PowerShell:   winget install -e --id Python.Python.3.12
+  (or from https://www.python.org/downloads/ and tick "Add python.exe to PATH"),
+  then close this window and double-click the start file again.
