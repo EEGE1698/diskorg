@@ -188,7 +188,7 @@ config.save_settings(s2)
 
 # ===================================================== D. 沒有刪除，只有停用
 # v0.9.1 以前這一段測的是 delete_disk() 撞不撞 foreign key。
-# 使用者的原則「所有內容都是移動和複製，沒有刪除鍵」之後，刪碟整個拿掉了。
+# 使用者的原則「所有內容都是移動和複製，不刪檔」之後，刪碟整個拿掉了。
 print("\nD. 硬碟只能停用，不能刪除；停用之後編目整份還在")
 check("disks 模組裡沒有刪碟的函式", not hasattr(disks, "delete_disk"))
 check("disks 模組裡沒有清編目的函式", not hasattr(disks, "wipe_catalog_keep_disk"))
