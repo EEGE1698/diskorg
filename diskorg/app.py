@@ -405,7 +405,9 @@ def _plug_label(e: dict, ov_by_id: dict) -> str:
         what = _known_action(ov_by_id.get(d["disk_id"]), d)
     elif kind == "suspect":
         name = f"{d['nickname']}？"
-        what = "⚠ 身分對不上，不會自動掃（打編號看原因）"
+        what = ("⚠ 同一個序號、不同磁碟區 → 打編號選：新碟或格式化過"
+                if disks.same_serial_other_volume(d, v)
+                else "⚠ 身分對不上，不會自動掃（打編號看原因）")
     else:  # inactive
         name = d["nickname"]
         what = "已停用（打編號看怎麼重新啟用）"
@@ -526,7 +528,22 @@ def _quick_suspect(e: dict) -> None:
     d, v = e["disk"], e["vol"]
     ui.section(f"{v.mount} 跟「{d['nickname']}」的紀錄對不上")
     ui.warn("為了不讓兩顆碟的檔案混進同一份編目，這顆不會自動掃描。")
-    if _resolve_one_suspect(d, v, e["why"]):
+    choice = _resolve_one_suspect(d, v, e["why"])
+    if choice == "new":
+        # 選的時間可能很久：登記之前再確認一次插著的還是剛才那一顆
+        try:
+            cur = _still_there({"kind": "suspect", "disk": d, "vol": v})
+        except Exception as ex:
+            ui.error(f"讀不到目前插著的磁碟區（{type(ex).__name__}: {ex}）。這次不掃。")
+            return
+        if cur is None:
+            ui.warn("插著的碟剛才變了（拔掉了，或換了一顆）。請看一下新的清單再選。")
+            return
+        new = _quick_register(cur["vol"])
+        if new is not None:
+            _quick_scan(new, cur["vol"])
+        return
+    if choice:
         ui.info("回到首頁，再打一次它的編號就會開始掃。")
     ui.pause()
 
@@ -646,14 +663,14 @@ def _offer_eject(v: Volume, res: dict) -> bool:
         return False
     others = [x for x in target.letters if x.upper() != v.mount[:2].upper()]
     if others:
-        ui.info(f"同一顆實體硬碟上還有 {'、'.join(others)}，會一起退出。")
+        ui.info(f"同一個裝置上還有 {'、'.join(others)}，會一起退出。")
     if not ui.ask_yes_no(f"要安全退出這顆碟（{v.mount}）嗎？", default=False):
         return False
     # 回答之前可能放了很久：同一個代號這一刻還是不是剛掃的那一顆
+    ui.info("退出中…")
     if not any(_same_volume(now, v) for now in list_volumes()):
         ui.warn("插著的碟剛才變了（拔掉了，或換了一顆），沒有做任何動作。")
     else:
-        ui.info("退出中…")
         done, why = eject.eject(target)
         if done:
             ui.ok("已安全退出，現在可以拔了。")
@@ -1003,19 +1020,36 @@ def _resolve_suspects(suspect) -> None:
                          labels)
     for i in picks:
         d, v, why = suspect[i]
-        _resolve_one_suspect(d, v, why)
+        if _resolve_one_suspect(d, v, why) == "new":
+            _register_one(v)
 
 
-def _resolve_one_suspect(d, v: Volume, why: str) -> bool:
-    """問一次：這顆身分對不上的碟，是不是登記的那一顆？回傳使用者有沒有確認。
+def _resolve_one_suspect(d, v: Volume, why: str):
+    """問一次：這顆身分對不上的碟，是不是登記的那一顆？
+
+    回傳 True = 確認是同一顆（登記已更新）；"new" = 使用者說是另一顆碟（由呼叫端登記）；
+    False = 保持原狀。
 
     這是唯一允許改寫登記身分的地方之一，而且一定要使用者明確說 Y——
     擋的是「兩顆碟的檔案混進同一個 disk_id」，事後無從分辨。
     """
     ui.section(f"[{d['disk_id']}] {d['nickname']}")
     ui.info(why)
-    if ui.ask_yes_no("確認這就是同一顆碟，用現在讀到的資料更新登記？",
-                     default=False):
+    if disks.same_serial_other_volume(d, v):
+        ui.info(f"它回報的實體序號跟「{d['nickname']}」一樣，但卷序號與磁碟區 GUID 都不同。")
+        ui.info("USB 外接盒／底座常常回報盒子自己的序號（換哪顆碟都一樣）；格式化過也會這樣。")
+        ui.info("（其實是別顆登記過的碟的話，選 0，再到 更多功能 → 1) 硬碟管理 → 重新綁定。）")
+        c = ui.ask_menu("這是哪一種？", [
+            ("new", "另一顆碟（盒子裡換了碟）→ 登記成新碟"),
+            ("same", f"就是「{d['nickname']}」，只是格式化過 → 更新它的登記"),
+        ], back_label="先不要")
+        if c == "new":
+            return "new"
+        same = c == "same"
+    else:
+        same = ui.ask_yes_no("確認這就是同一顆碟，用現在讀到的資料更新登記？",
+                             default=False)
+    if same:
         # 要用 rebind() 不是 touch_seen()。touch_seen 只更新容量／標籤，
         # 不動 volume_guid——所以「確認過」的碟下一次還是會被
         # identity_conflict() 擋成「身分不符」，使用者會覺得按了沒用。

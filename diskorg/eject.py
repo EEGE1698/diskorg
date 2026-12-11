@@ -19,6 +19,10 @@ from .config import IS_WINDOWS
 # STORAGE_BUS_TYPE（winioctl.h）裡，拔得掉的那幾種
 EXTERNAL_BUSES = {4: "1394", 7: "USB", 12: "SD", 13: "MMC"}
 
+# 「安全移除」是對碟的上一層裝置送的；只有上一層是這幾種才送——是控制器或集線器的話，
+# 移掉的就不只這顆碟
+SAFE_PARENTS = ("USB\\", "SD\\", "1394\\", "SBP2\\")
+
 _IOCTL_GET_DEVICE_NUMBER = 0x002D1080
 _IOCTL_QUERY_PROPERTY = 0x002D1400
 _FILE_DEVICE_DISK = 7
@@ -98,10 +102,9 @@ def _letter_disk(letter: str) -> int | None:
     return _disk_number(f"\\\\.\\{letter}:")
 
 
-def _letters_on(disk_number: int) -> list[str]:
+def _all_letters() -> list[str]:
     mask = _kernel32().GetLogicalDrives()
-    return [f"{c}:" for i, c in enumerate(string.ascii_uppercase)
-            if (mask >> i) & 1 and _letter_disk(c) == disk_number]
+    return [c for i, c in enumerate(string.ascii_uppercase) if (mask >> i) & 1]
 
 
 def _disk_devinst(disk_number: int) -> int | None:
@@ -164,25 +167,47 @@ def _disk_devinst(disk_number: int) -> int | None:
         sa.SetupDiDestroyDeviceInfoList(hset)
 
 
-def _request_eject(disk_number: int) -> tuple[bool, str]:
-    """對這顆實體碟的上一層（USB 裝置）送出「安全移除」。"""
+def _cfgmgr():
+    import ctypes
+    from ctypes import wintypes
+    cm = ctypes.WinDLL("cfgmgr32")
+    cm.CM_Get_Parent.argtypes = [ctypes.POINTER(wintypes.DWORD), wintypes.DWORD,
+                                 wintypes.ULONG]
+    cm.CM_Get_Device_IDW.argtypes = [wintypes.DWORD, wintypes.LPWSTR, wintypes.ULONG,
+                                     wintypes.ULONG]
+    cm.CM_Request_Device_EjectW.argtypes = [
+        wintypes.DWORD, ctypes.POINTER(ctypes.c_int), wintypes.LPWSTR,
+        wintypes.ULONG, wintypes.ULONG]
+    return cm
+
+
+def _eject_node(disk_number: int) -> int | None:
+    """要送「安全移除」的對象：這顆實體碟的上一層。找不到或不是外接裝置 → None。"""
     import ctypes
     from ctypes import wintypes
     devinst = _disk_devinst(disk_number)
     if devinst is None:
-        return False, "在裝置清單裡找不到這顆碟"
-    cm = ctypes.WinDLL("cfgmgr32")
-    cm.CM_Get_Parent.argtypes = [ctypes.POINTER(wintypes.DWORD), wintypes.DWORD,
-                                 wintypes.ULONG]
-    cm.CM_Request_Device_EjectW.argtypes = [
-        wintypes.DWORD, ctypes.POINTER(ctypes.c_int), wintypes.LPWSTR,
-        wintypes.ULONG, wintypes.ULONG]
+        return None
+    cm = _cfgmgr()
     parent = wintypes.DWORD(0)
     if cm.CM_Get_Parent(ctypes.byref(parent), devinst, 0) != 0:
-        return False, "找不到這顆碟接在哪個裝置上"
+        return None
+    ident = ctypes.create_unicode_buffer(512)
+    if cm.CM_Get_Device_IDW(parent.value, ident, 512, 0) != 0:
+        return None
+    return parent.value if ident.value.upper().startswith(SAFE_PARENTS) else None
+
+
+def _request_eject(disk_number: int) -> tuple[bool, str]:
+    """對這顆實體碟的上一層（USB 裝置）送出「安全移除」。"""
+    import ctypes
+    node = _eject_node(disk_number)
+    if node is None:
+        return False, "在裝置清單裡找不到可以安全移除的裝置"
+    cm = _cfgmgr()
     veto = ctypes.c_int(0)
     name = ctypes.create_unicode_buffer(260)
-    rc = cm.CM_Request_Device_EjectW(parent.value, ctypes.byref(veto), name, 260, 0)
+    rc = cm.CM_Request_Device_EjectW(node, ctypes.byref(veto), name, 260, 0)
     if rc == 0 and veto.value == 0:
         return True, ""
     return False, "還有程式或服務在使用它" + (f"（{name.value}）" if name.value else "")
@@ -200,13 +225,21 @@ def plan(mount: str) -> Target | None:
         bus = _bus_type(letter)
         if number is None or bus not in EXTERNAL_BUSES:
             return None
-        # 系統碟、程式（與編目）所在的碟：同一顆實體碟就不給退
+        node = _eject_node(number)
+        if node is None:
+            return None
+        # 同一個裝置上的碟會一起退出（同顆碟的其他分割區、多槽外接盒的其他碟）
+        numbers = {c: _letter_disk(c) for c in _all_letters()}
+        gone = {number} | {n for n in set(numbers.values())
+                           if n is not None and n != number and _eject_node(n) == node}
+        # 系統碟、程式（與編目）所在的碟在裡面就不給退
         for own in (os.environ.get("SystemDrive", "C:"), str(Path(__file__).resolve())):
             c = _letter(own)
-            if not c or c == letter or _letter_disk(c) == number:
+            if not c or c == letter or _letter_disk(c) in gone:
                 return None
+        letters = sorted(f"{c}:" for c, n in numbers.items() if n in gone)
         return Target(mount=mount, disk_number=number, bus=EXTERNAL_BUSES[bus],
-                      letters=_letters_on(number) or [f"{letter}:"])
+                      letters=letters or [f"{letter}:"])
     except Exception:
         return None
 

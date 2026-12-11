@@ -82,8 +82,9 @@ def match_volume(vol: Volume) -> tuple[sqlite3.Row | None, str]:
 
     ds = str(vol.extra.get("disk_serial") or "").strip()
     if ds:
-        d = db.q1("SELECT * FROM disk WHERE disk_serial=? AND disk_serial<>''",
-                  (ds,))
+        # 外接盒回報盒子自己的序號時，好幾筆登記會是同一個碟序號：卷序號也對得上的優先
+        d = db.q1("SELECT * FROM disk WHERE disk_serial=? AND disk_serial<>''"
+                  " ORDER BY (volume_serial=?) DESC, disk_id", (ds, vol.serial or ""))
         if d is not None:
             return d, "disk_serial"
 
@@ -92,6 +93,30 @@ def match_volume(vol: Volume) -> tuple[sqlite3.Row | None, str]:
         if d is not None:
             return d, "volume_serial"
     return None, ""
+
+
+def same_serial_other_volume(d: sqlite3.Row, vol: Volume) -> bool:
+    """只有實體碟序號對得上，卷序號與磁碟區 GUID 兩個都不同。
+
+    程式分不出是哪一種，要使用者選：
+      * USB 外接盒／底座回報的是盒子自己的序號——放哪顆碟進去都一樣
+      * 同一顆碟被格式化過
+    克隆碟（卷序號相同）、讀不到 GUID 的，都不算：那些不能放心登記成另一顆。
+    """
+    from . import identity
+    ds = str(vol.extra.get("disk_serial") or "").strip()
+    old_ds = (d["disk_serial"] or "").strip()
+    if not (ds and old_ds) or identity.differs("disk_serial", old_ds, ds):
+        return False
+    old_vs, vs = d["volume_serial"] or "", vol.serial or ""
+    if not (old_vs and vs) or old_vs == vs:
+        return False
+    try:
+        guid = identity.volume_guid_for(vol.mount)
+    except Exception:
+        return False
+    old_guid = d["volume_guid"] or ""
+    return bool(guid and old_guid and identity.differs("volume_guid", old_guid, guid))
 
 
 # ---------------------------------------------------------------- 登記
