@@ -754,6 +754,7 @@ with Patch(*BASE):
     src = open(os.path.join(ROOT, "diskorg", "app.py"), encoding="utf-8").read()
     tree = ast.parse(src)
     fns = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    # v0.9.7：掃完的「要安全退出嗎」在 _offer_eject 裡，是使用者要求的唯一例外（smoke21 守著）
     FORBID = {"ask_yes_no", "ask_menu", "ask_pick", "ask_multi", "ask_text", "ask_int"}
     ONE_BUTTON = ("_home", "_plugged_in", "_plug_label", "_known_action", "_still_there",
                   "_quick_go", "_quick_suspect", "_quick_register", "_quick_scan",

@@ -6,7 +6,7 @@ import sys
 import time
 
 from . import APP_NAME, __version__
-from . import db, disks, health, policy, report, scanner, tools, ui
+from . import db, disks, eject, health, policy, report, scanner, tools, ui
 from .health import verdict as hverdict
 from .config import (CONFIG_DIR, EXPORT_DIR, EXCLUDE_RULES_PATH,
                      KEYWORD_RULES_PATH, SETTINGS_PATH, ensure_dirs,
@@ -618,6 +618,8 @@ def _quick_scan(d, v: Volume) -> None:
             ui.ok(f"快照：{report.export_disk_snapshot(did)}")
         except Exception as ex:
             ui.warn(f"快照沒存成（編目不受影響）：{ex}")
+        if _offer_eject(v, res):
+            return
         if (v.filesystem or "").upper() in ("EXFAT", "FAT32", "FAT"):
             ui.info("要拔碟的話，請用 Windows 的「安全移除硬體」。")
         else:
@@ -625,8 +627,41 @@ def _quick_scan(d, v: Volume) -> None:
         if _scan_has_news(res):
             ui.pause()
     else:
-        ui.warn("還沒掃完。碟可以拔了，下次在首頁選同一顆會接著跑。")
-        ui.pause()
+        ui.warn("還沒掃完。下次在首頁選同一顆會接著跑。")
+        if not _offer_eject(v, res):
+            ui.pause()
+
+
+def _offer_eject(v: Volume, res: dict) -> bool:
+    """掃描結束後問要不要安全退出。回傳 True = 已經退出（或試過），畫面也停過了。
+
+    只有確定是外接的碟才問（eject.plan）。碟出事（拔掉、換碟、認不出）之後不碰掛載點，
+    所以連查都不查。Enter 與 Ctrl+C 都是「否」。
+    """
+    if any((res.get(k) or {}).get("status") in scanner.DISK_FAULT_STATES
+           for k in ("walk", "probe")):
+        return False
+    target = eject.plan(v.mount)
+    if target is None:
+        return False
+    others = [x for x in target.letters if x.upper() != v.mount[:2].upper()]
+    if others:
+        ui.info(f"同一顆實體硬碟上還有 {'、'.join(others)}，會一起退出。")
+    if not ui.ask_yes_no(f"要安全退出這顆碟（{v.mount}）嗎？", default=False):
+        return False
+    # 回答之前可能放了很久：同一個代號這一刻還是不是剛掃的那一顆
+    if not any(_same_volume(now, v) for now in list_volumes()):
+        ui.warn("插著的碟剛才變了（拔掉了，或換了一顆），沒有做任何動作。")
+    else:
+        ui.info("退出中…")
+        done, why = eject.eject(target)
+        if done:
+            ui.ok("已安全退出，現在可以拔了。")
+        else:
+            ui.warn(f"沒有退出：{why}。")
+            ui.info("先別拔。關掉開著這顆碟的視窗或程式，再用右下角的「安全移除硬體」。")
+    ui.pause()
+    return True
 
 
 # ================================================================ 硬碟管理
@@ -1250,8 +1285,9 @@ def _scan_one(d, v: Volume) -> None:
             p = report.export_disk_snapshot(d["disk_id"])
             ui.ok(f"快照：{p}")
     else:
-        ui.warn("還沒掃完。碟可以拔了，下次插上再選同一顆會接著跑。")
-    ui.pause()
+        ui.warn("還沒掃完。下次插上再選同一顆會接著跑。")
+    if not _offer_eject(v, res):
+        ui.pause()
 
 
 def _print_scan_result(res: dict, elapsed: float) -> None:
