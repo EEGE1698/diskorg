@@ -54,6 +54,7 @@ ORDER = [
     ("smoke19_audit13.py", "第13輪審查：走訪出錯的狀態、CSV 公式、進度列、全形輸入"),
     ("smoke20_onebutton.py", "首頁選碟一鍵：新碟只問名字、認得的補測、換碟不誤掃"),
     ("smoke21_eject.py", "掃完詢問安全退出：只問外接碟、預設否、碟出事不碰"),
+    ("smoke22_dock.py", "外接盒序號相同的多顆碟：能登記新碟、不弄混"),
 ]
 
 
@@ -71,7 +72,18 @@ def _clean():
       現在測試只准寫沙盒（見 _bootstrap.isolate），所以這裡也只清沙盒。
     """
     import shutil
-    shutil.rmtree(_bootstrap.SANDBOX, ignore_errors=True)
+    import stat
+
+    def _force(fn, path, _exc):
+        # Windows 刪不掉唯讀檔（有一支測試會做唯讀的假編目），不處理的話第二次跑就出錯
+        try:
+            os.chmod(path, stat.S_IWRITE)
+            fn(path)
+        except OSError:
+            pass
+
+    key = "onexc" if sys.version_info >= (3, 12) else "onerror"
+    shutil.rmtree(_bootstrap.SANDBOX, **{key: _force})
 
 
 # 這幾個是使用者自己的東西。任何一支測試跑完之後，這裡面只要有一個檔案
@@ -146,7 +158,10 @@ def _environment_line() -> str:
 def _run_one(path: str, limit: float) -> tuple[int | None, str]:
     """跑一支。回傳 (離開碼；逾時是 None, 輸出)。"""
     with tempfile.TemporaryFile() as out_f:
+        # UTF-8 模式，跟程式本身一樣（start.cmd 的 -X utf8）。不開的話中文 Windows 用 cp950，
+        # 測試自己印字就當掉。用環境變數：測試再開的子行程也要一樣
         p = subprocess.Popen([sys.executable, path], cwd=ROOT,
+                             env=dict(os.environ, PYTHONUTF8="1"),
                              stdin=subprocess.DEVNULL, stdout=out_f,
                              stderr=subprocess.STDOUT)
         try:
@@ -171,6 +186,16 @@ def main() -> int:
     except ValueError:
         limit = 900.0
     results = []
+    # 輸出導到檔案或管線時，中文 Windows 是 cp950，印不出 ✓ ✗（整支會在這裡當掉）
+    ok_mark, bad_mark = "✓", "✗"
+    try:
+        (ok_mark + bad_mark).encode(sys.stdout.encoding or "utf-8")
+    except (UnicodeError, LookupError):
+        ok_mark, bad_mark = "O", "X"
+    try:
+        sys.stdout.reconfigure(errors="replace")
+    except (AttributeError, ValueError):
+        pass
     print("=" * 72)
     print(_environment_line(), flush=True)
     if len(todo) != len(ORDER):
@@ -179,7 +204,7 @@ def main() -> int:
         path = os.path.join(TESTS_DIR, fname)
         if not os.path.exists(path):
             results.append((fname, "缺檔", 0.0, ""))
-            print(f"✗ {fname:<24} 找不到這支測試", flush=True)
+            print(f"{bad_mark} {fname:<24} 找不到這支測試", flush=True)
             continue
         # 先印名字、馬上送出：被外面的時間限制砍掉時，看得到停在哪一支
         print(f"  {fname:<24} {desc:<34} ", end="", flush=True)
@@ -210,7 +235,7 @@ def main() -> int:
                     else (tb[-1][:110] if tb else ""))
         results.append((fname, "通過" if rc == 0 else ("逾時" if timed_out else "失敗"),
                         el, tail))
-        mark = "✓" if rc == 0 else "✗"
+        mark = ok_mark if rc == 0 else bad_mark
         print(f"{mark} {el:5.1f}s", flush=True)
         for f in fails[:6]:
             print(f"      {f}")

@@ -204,7 +204,8 @@ check("沒有 pending 也能正常回傳", r["status"] == "done", r["status"])
 check("狀態仍是 done", disks.get_disk(did2)["scan_state"] == "done")
 
 print("\nK. 檔名含代理字元不會毀掉整趟走訪")
-bad = os.path.join(MOUNT.encode(), "壞檔名_\udcff.txt".encode("utf-8", "surrogateescape"))
+# 用字串路徑：Linux 上 \udcff 會還原成位元組 0xFF；NTFS 本來就收落單的代理字元
+bad = os.path.join(MOUNT, "壞檔名_\udcff.txt")
 try:
     with open(bad, "wb") as f:
         f.write(b"x")

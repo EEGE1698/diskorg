@@ -242,7 +242,13 @@ ck("★ 專案資料夾裡的那份被標出來，建議全部保留",
    and gproj[0]["suggest_action"] == "keep_all",
    str([(g["flags"], g["suggest_action"]) for g in gproj]))
 
-if HAVE_LINK:
+if HAVE_LINK and os.name == "nt":
+    # 已知限制：Windows 走訪拿不到 inode，認不出硬連結。要標「不確定」，不可以當成確定是複本
+    ghl = [g for g in group(dz.SAME_CONTENT) if "硬連結/a.bin" in members_of(g)]
+    ck("★ Windows：硬連結認不出來 → 標成 hardlink_unknown",
+       len(ghl) == 1 and "hardlink_unknown" in (ghl[0]["flags"] or ""),
+       str([(g["flags"], g["suggest_action"]) for g in ghl]))
+elif HAVE_LINK:
     ghl = [g for g in group(dz.SAME_CONTENT) if "硬連結/a.bin" in members_of(g)]
     ck("★ 硬連結被認出來：不是複本，建議全部保留、可省 0",
        len(ghl) == 1 and "hardlink" in (ghl[0]["flags"] or "")

@@ -270,7 +270,7 @@ if shutil.which("b2sum"):
     got = subprocess.run(["b2sum", "-l", "128", fp],
                          capture_output=True, text=True).stdout.split()
     check("★ `b2sum -l 128` 算出同一個值",
-          got and got[0] == mine, f'{got[0][:16] if got else "?"} vs {mine[:16]}')
+          got and got[0].lstrip("\\") == mine, f'{got[0][:17] if got else "?"} vs {mine[:16]}')
     got512 = subprocess.run(["b2sum", fp],
                             capture_output=True, text=True).stdout.split()
     check("預設 b2sum（512 位元）對不上 → 文件一定要寫 -l 128",

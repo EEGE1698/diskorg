@@ -97,6 +97,11 @@ if made:
     rows = db.q("SELECT rel_path, inode, nlink, size_bytes FROM file"
                 " WHERE disk_id=? AND name LIKE '%.bin' ORDER BY rel_path", (did,))
     check("兩個路徑都編目了", len(rows) == 2, str(len(rows)))
+if made and os.name == "nt":
+    # 已知限制：Windows 走訪目錄拿不到 inode。要記成「不知道」，不可以記成「不是硬連結」
+    check("Windows：拿不到 inode → nlink 記成未知（NULL）",
+          all(r["nlink"] is None for r in rows), str([r["nlink"] for r in rows]))
+elif made:
     check("inode 相同（認得出是同一份資料）",
           rows[0]["inode"] == rows[1]["inode"] and rows[0]["inode"],
           f"{rows[0]['inode']} vs {rows[1]['inode']}")
@@ -110,7 +115,7 @@ if made:
                       " WHERE disk_id=? AND name LIKE '%.bin'", (did,), 0)
     check("依 inode 去重後容量只算一次",
           uniq == 5000 and naive == 10000, f"去重 {uniq} / 直接加總 {naive}")
-else:
+if not made:
     print("     （這個檔案系統不支援硬連結，跳過）")
 
 # ===================================================== C. 雜湊語意

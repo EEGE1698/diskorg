@@ -48,6 +48,8 @@ def ck(name, cond, extra=""):
 ck.section = _ck.section
 ck.finish = _ck.finish
 config.ensure_dirs()
+# 假硬碟是暫存資料夾，在 Windows 上位於 C:。假的「系統碟」用另一個代號，才不會把假硬碟全當成系統碟
+os.environ["SystemDrive"] = "S:"
 s0 = config.load_settings()
 s0["thumbs"]["enabled"] = False
 config.save_settings(s0)
@@ -256,7 +258,7 @@ with Patch(*BASE):
     D_OFF = make_tree("_ob_off")
     v_new = vol(D_NEW, "OB-NEW1", fs="exFAT", label="新增磁碟區", cap=931 * 1024 ** 3)
     v_old = vol(D_OLD, "OB-OLD1", label="黑色4TB")
-    v_sys = vol("C:\\", "OB-SYS1", dtype="fixed", cap=512 * 1024 ** 3)
+    v_sys = vol("S:\\", "OB-SYS1", dtype="fixed", cap=512 * 1024 ** 3)
     v_sus = vol(D_SUS, "OB-SUS1", label="可疑")
     v_off = vol(D_OFF, "OB-OFF1", label="停用的")
     did_old = disks.register(v_old, "老黑", pool="main")
@@ -271,7 +273,7 @@ with Patch(*BASE):
     kinds = [(e["kind"], e["vol"].mount) for e in entries]
     ck("★ 列出：認得的／新的／身分對不上的／已停用的；系統碟不當成新碟列出來",
        sorted(k for k, _m in kinds) == ["inactive", "known", "new", "suspect"]
-       and all(m != "C:\\" for _k, m in kinds), str(kinds))
+       and all(m != "S:\\" for _k, m in kinds), str(kinds))
     ck("  在線磁碟區總數照實算（含系統碟，給標題用）", online == 5, str(online))
     ck("  依碟機代號排序", [e["vol"].mount.upper() for e in entries]
        == sorted(e["vol"].mount.upper() for e in entries))

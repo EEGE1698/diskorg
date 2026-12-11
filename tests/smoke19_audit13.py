@@ -277,7 +277,7 @@ ck("  第③段不收這顆（訊息是中文）", not ok_t and "掃到一半出
 ck.section("C) 匯出的 CSV：Excel 不會把任何一格當成公式")
 DC = os.path.join(SB, "_a13_csv")
 shutil.rmtree(DC, ignore_errors=True)
-risky_names = ["-1.jpg", "+1 筆記.txt", "@2x.png", '=HYPERLINK("example.invalid","點我").txt']
+risky_names = ["-1.jpg", "+1 筆記.txt", "@2x.png", '=HYPERLINK(1,2) 點我.txt']
 for n in risky_names:
     put(DC, n, b"z" * 10)
 put(DC, "正常.txt", b"ok")

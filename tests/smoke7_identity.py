@@ -238,11 +238,12 @@ check("★ full 就是標準 blake2b-128(內容)",
 import shutil as _sh, subprocess as _sp  # noqa: E402
 if _sh.which("b2sum"):
     out = _sp.run(["b2sum", "-l", "128", fp], capture_output=True, text=True)
-    got = (out.stdout or "").split()[0] if out.stdout else ""
+    # Windows 路徑含反斜線時，GNU b2sum 會在雜湊前面多印一個 \\
+    got = (out.stdout or "").split()[0].lstrip("\\") if out.stdout else ""
     check("★ `b2sum -l 128` 真的算出同一個值", got == r["full"],
           f'{got[:16]} vs {r["full"][:16]}')
     out512 = _sp.run(["b2sum", fp], capture_output=True, text=True)
-    got512 = (out512.stdout or "").split()[0] if out512.stdout else ""
+    got512 = (out512.stdout or "").split()[0].lstrip("\\") if out512.stdout else ""
     check("預設的 b2sum（512 位元）對不上 —— 文件一定要寫 -l 128",
           got512 != r["full"], got512[:16])
 else:
