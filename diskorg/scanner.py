@@ -38,12 +38,17 @@ STATES = {
     "offline": "掃到一半碟不見了",
     "identity_changed": "掃到一半換成別顆碟",
     "identity_unknown": "掃到一半認不出是哪顆碟",
+    # 走訪途中出錯（例如最後一批寫不進資料庫、讀到意外的東西）而停下。
+    # 已經寫進去的部分保留，但這一趟不算完整。scan_run 的 status 也用同一個字。
+    # ★ v0.9.5 以前這個字不在這張表裡：畫面直接顯示英文 aborted，
+    #   而且不在 INCOMPLETE_STATES 裡——「編目不完整的碟」清單看不到它。
+    "aborted": "掃到一半出錯停止",
     # 重新綁定（格式化過）時，舊的編目整份搬到一筆封存的登記下。
     # 那些檔案已經不在任何碟上了，所以這個狀態永遠不會被當成可信。
     "archived": "已封存（舊編目）",
 }
 # 這些狀態代表「這顆碟的編目不能當成完整」
-INCOMPLETE_STATES = ("incomplete", "interrupted", "offline",
+INCOMPLETE_STATES = ("incomplete", "interrupted", "aborted", "offline",
                      "identity_changed", "identity_unknown")
 
 # 「碟本身出問題」——跟「這一段沒跑完」是兩件事，不要混用。
@@ -357,6 +362,33 @@ def close_orphan_runs() -> int:
             disks.update_disk(disk_id, walk_status="interrupted")
         _refresh_scan_state(disk_id)
     return len(rows)
+
+
+def repair_stuck_walks() -> list[tuple[int, str]]:
+    """開程式時：碟停在「走訪中」，卻沒有任何進行中的走訪場次——收拾掉。回傳 [(disk_id, 新狀態)]。
+
+    程式一次只能開一個（lock.py），開程式的這一刻不可能有走訪在跑，
+    所以停在 walking 的一定是上次沒收好的。close_orphan_runs() 只看
+    status='running' 的場次；場次已經收成 aborted、碟卻沒收的（v0.9.4 以前
+    走訪途中出一般錯誤就會這樣），它看不到——碟會一直顯示「走訪中」，
+    之後「只補探測」還會把它翻成「已完成」。
+    最後一次走訪場次是 aborted 的記成 aborted，其他記成 interrupted。
+    """
+    out: list[tuple[int, str]] = []
+    rows = db.q("SELECT disk_id FROM disk WHERE scan_state='walking' OR walk_status='walking'")
+    for r in rows:
+        did = r["disk_id"]
+        if db.scalar("SELECT COUNT(*) FROM scan_run WHERE disk_id=? AND status='running'",
+                     (did,), 0):
+            continue                      # 那是 close_orphan_runs() 的事
+        last = db.q1("SELECT status FROM scan_run WHERE disk_id=? AND phase='walk'"
+                     " ORDER BY run_id DESC LIMIT 1", (did,))
+        ws = "aborted" if last is not None and last["status"] == "aborted" else "interrupted"
+        disks.update_disk(did, walk_status=ws)
+        _refresh_scan_state(did)
+        d = disks.get_disk(did)
+        out.append((did, d["scan_state"] if d is not None else ws))
+    return out
 
 
 def _last_batch_identity_ok(guard, disk_id: int, run_id: int, mount: str) -> bool:
@@ -930,15 +962,30 @@ def walk_disk(disk_id: int, mount: str) -> dict:
         db.log_error(disk_id, run_id, mount, "walk", str(e),
                      db.classify_oserror(e) if isinstance(e, OSError) else None)
         status = "aborted"
+        end_reason = f"走訪途中出錯：{type(e).__name__}: {e}"[:400]
         prog.done()
+        # ★ v0.9.5：其他每一條路都會走到下面的共同收尾（記 walk_status、重算
+        #   scan_state），只有這一條提早 return 卻沒有記——於是碟停在「走訪中」、
+        #   walk_status 還是上一次的 done；之後「只補探測」把它翻成「已完成」，
+        #   而最後一次走訪其實中止了（沒對帳：碟上已經不在的檔案還列在編目裡）。
+        #   這裡不走共同收尾（rollup、可否再生的初步判定）：出錯之後少做一點
+        #   資料庫的事比較安全；寫不進去的話，下次開程式 repair_stuck_walks() 會收拾。
+        try:
+            disks.update_disk(disk_id, walk_status=status)
+            _refresh_scan_state(disk_id)
+        except Exception as e2:
+            try:
+                db.log_error(disk_id, run_id, mount, "walk-finish", str(e2), "其他")
+            except Exception:
+                pass
         # 這一趟的計數是不完整的（走到一半就中斷），但記下來仍然有用：
         # 對帳式只對 status='done' 的場次印，所以不會拿它算出錯的等式。
         _end_run(run_id, status, n_files, n_bytes, str(e)[:400],
-                 dir_errors=n_dir_errors, skipped=n_skip)
+                 dir_errors=n_dir_errors, skipped=n_skip, end_reason=end_reason)
         return {"files": n_files, "dirs": n_dirs, "bytes": n_bytes,
                 "status": status, "dir_errors": n_dir_errors,
                 "bad_rows": n_bad, "skipped": dict(n_skip),
-                "error": str(e)[:400]}
+                "error": str(e)[:400], "end_reason": end_reason}
     finally:
         # 不管走哪條路，絕不留下開著的交易給下一趟撞
         if _in_tx():
@@ -1100,7 +1147,7 @@ def _refresh_scan_state(disk_id: int) -> int:
     規則（P0-2、P0-3 的修正）：
       還有待探測                → probing
       最後一次走訪不乾淨        → 沿用那個狀態（offline / identity_changed /
-                                 interrupted / incomplete）
+                                 interrupted / incomplete / aborted）
       有檔案探測失敗            → incomplete
       以上都沒有                → done
 
@@ -2077,6 +2124,10 @@ def scan(disk_id: int, mount: str, do_walk: bool = True,
             return result
         if st != "done":
             ui.warn(f"走訪未完整結束（{state_label(st)}），已保存進度。")
+            why = result["walk"].get("end_reason") or ""
+            if st == "aborted" and why:
+                ui.info(f"    原因：{why}")
+                ui.info("    已經寫進去的部分保留；重新「完整掃描」一次就會恢復。")
             if st == "incomplete":
                 ui.info("    有目錄讀不到，但其他部分是有效的，可以繼續探測。")
             else:

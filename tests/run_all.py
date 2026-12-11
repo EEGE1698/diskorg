@@ -2,7 +2,7 @@
 
     python tests/run_all.py            全部
     python tests/run_all.py 1-9        只跑第 1～9 支（環境一個指令只能跑幾分鐘時，分兩段跑）
-    python tests/run_all.py 10-18      第 10～18 支
+    python tests/run_all.py 10-20      第 10～20 支
     python tests/run_all.py smoke15    只跑名字裡有 smoke15 的
 
 為什麼需要它：每支測試各自 print、各自 sys.exit，人工一支一支跑很容易
@@ -51,6 +51,8 @@ ORDER = [
     ("smoke16_audit11.py", "第11輪審查：開掃身分、第二份綁定、偷換內容、假碟"),
     ("smoke17_audit12.py", "第12輪審查：備份寫到一半、fsync、確認不了、收尾複驗"),
     ("smoke18_firstrun.py", "第一次安裝與開啟：啟動檔、準備環境、出錯紀錄、下一步提示"),
+    ("smoke19_audit13.py", "第13輪審查：走訪出錯的狀態、CSV 公式、進度列、全形輸入"),
+    ("smoke20_onebutton.py", "首頁選碟一鍵：新碟只問名字、認得的補測、換碟不誤掃"),
 ]
 
 

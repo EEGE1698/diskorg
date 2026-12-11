@@ -100,10 +100,10 @@ def ask_menu(header: str, options: list[tuple[str, str]], back_label: str = "返
         raw = _input_line("\n  請選擇編號： ")
         if raw is None:
             return "0"
-        raw = raw.strip()
+        raw = _norm(raw)
         if raw == "0":
             return "0"
-        if raw.isdigit() and 1 <= int(raw) <= len(options):
+        if raw.isdecimal() and 1 <= int(raw) <= len(options):
             return options[int(raw) - 1][0]
         error("沒有這個編號，請重新選。")
 
@@ -123,10 +123,10 @@ def ask_pick(header: str, items: list[str], allow_back: bool = True,
         raw = _input_line("\n  請選擇編號： ")
         if raw is None:
             return -1
-        raw = raw.strip()
+        raw = _norm(raw)
         if raw == "0" and allow_back:
             return -1
-        if raw.isdigit() and 1 <= int(raw) <= len(items):
+        if raw.isdecimal() and 1 <= int(raw) <= len(items):
             return int(raw) - 1
         error("沒有這個編號，請重新選。")
 
@@ -145,7 +145,7 @@ def ask_multi(header: str, items: list[str], back_label: str = "返回") -> list
         raw = _input_line("\n  請選擇： ")
         if raw is None:
             return []
-        raw = raw.strip().lower()
+        raw = _norm(raw).lower()
         if raw in ("0", ""):
             return []
         if raw == "all":
@@ -158,7 +158,7 @@ def ask_multi(header: str, items: list[str], back_label: str = "返回") -> list
                 continue
             if "-" in part:
                 a, _, b = part.partition("-")
-                if a.strip().isdigit() and b.strip().isdigit():
+                if a.strip().isdecimal() and b.strip().isdecimal():
                     for n in range(int(a), int(b) + 1):
                         if 1 <= n <= len(items):
                             picked.add(n - 1)
@@ -166,7 +166,7 @@ def ask_multi(header: str, items: list[str], back_label: str = "返回") -> list
                             bad = True
                 else:
                     bad = True
-            elif part.isdigit() and 1 <= int(part) <= len(items):
+            elif part.isdecimal() and 1 <= int(part) <= len(items):
                 picked.add(int(part) - 1)
             else:
                 bad = True
@@ -191,7 +191,7 @@ def ask_yes_no(question: str, default: bool | None = True,
         raw = _input_line(f"\n  {question} {hint} ")
         if raw is None:
             return bool(cancel)
-        raw = raw.strip().lower()
+        raw = _norm(raw).lower()
         if not raw and default is not None:
             return default
         if raw in ("y", "yes", "是", "1"):
@@ -216,6 +216,48 @@ def ask_text(prompt: str, default: str = "", allow_empty: bool = False) -> str:
         return raw
 
 
+def ask_name(prompt: str, default: str = "") -> str | None:
+    """打一個名字。Enter = default；**Ctrl+C／輸入結束 = None（取消）**。
+
+    ask_text() 遇到 Ctrl+C 會回傳 default。拿來幫新碟取名的話，那等於
+    使用者想停下來，結果照建議名字登記、馬上開掃——Ctrl+C 的意思永遠是「我不要」
+    （同 ask_yes_no 的 cancel）。
+    """
+    hint = f"（直接 Enter = {default}）" if default else ""
+    while True:
+        raw = _input_line(f"\n  {prompt}{hint}： ")
+        if raw is None:
+            return None
+        raw = raw.strip()
+        if raw:
+            return raw
+        if default:
+            return default
+        error("不能空白。")
+
+
+def ask_number(prompt: str, lo: int, hi: int, empty: int | None = None) -> int | None:
+    """打編號（lo～hi）。Enter = empty；empty 是 None 就不接受空白。
+
+    Ctrl+C／輸入結束回傳 None——呼叫端要當成「離開」，不可以當成「重新來一次」，
+    不然輸入結束（stdin 關掉）的時候會一直轉圈。全形數字照常認得。
+    """
+    while True:
+        raw = _input_line(prompt)
+        if raw is None:
+            return None
+        raw = _norm(raw)
+        if not raw:
+            if empty is not None:
+                return empty
+            error("請輸入編號。")
+            continue
+        # 長度上限：超過 4300 位的數字 int() 會出錯（Python 3.11 起的限制）
+        if raw.isdecimal() and len(raw) <= 6 and lo <= int(raw) <= hi:
+            return int(raw)
+        error("沒有這個編號，請重新選。")
+
+
 def ask_int(prompt: str, default: int | None = None,
             lo: int | None = None, hi: int | None = None) -> int | None:
     hint = f"（直接 Enter = {default}）" if default is not None else ""
@@ -223,7 +265,7 @@ def ask_int(prompt: str, default: int | None = None,
         raw = _input_line(f"\n  {prompt}{hint}： ")
         if raw is None:
             return default
-        raw = raw.strip()
+        raw = _norm(raw)
         if not raw:
             return default
         try:
@@ -238,6 +280,17 @@ def ask_int(prompt: str, default: int | None = None,
             error(f"不能大於 {hi}。")
             continue
         return v
+
+
+def _norm(raw: str) -> str:
+    """選單、Y/N、數字的輸入：全形轉半形（ＮＦＫＣ）、去掉前後空白。
+
+    ★ v0.9.5（第 13 輪審查）：中文輸入法開著全形時打的「０」以前被當成
+      「沒有這個編號」（全形「１」卻可以）、「Ｙ」「ｎ」不被接受；「²」通過了
+      isdigit() 卻讓 int() 出錯，整個程式掉進出錯畫面。判斷改用 isdecimal()。
+      **不放進 _input_line()**：ask_text() 的暱稱、備註要照使用者打的字存。
+    """
+    return unicodedata.normalize("NFKC", raw).strip()
 
 
 def _input_line(prompt: str) -> str | None:
@@ -255,6 +308,44 @@ def dwidth(s: str) -> int:
     for ch in str(s):
         w += 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
     return w
+
+
+def cwidth(s: str) -> int:
+    """保守的顯示寬度：寬度不確定的字（East Asian「A」類，例如 …、①）也算兩格。
+
+    中文視窗裡這些字常常佔兩格；寧可多算、少放一點字，也不要算少了讓一行折成兩行。
+    """
+    w = 0
+    for ch in str(s):
+        w += 2 if unicodedata.east_asian_width(ch) in ("W", "F", "A") else 1
+    return w
+
+
+def printable(s: str) -> str:
+    """換行、Tab 之類看不見的控制字元換成 ?（檔名裡可能有，會把一行拆成兩行）。"""
+    return "".join(ch if ch.isprintable() else "?" for ch in str(s))
+
+
+def clip(s: str, width: int) -> str:
+    """裁到顯示寬度 width 以內（照 cwidth 算），裁掉的話尾巴是 ...。"""
+    s = str(s)
+    if cwidth(s) <= width:
+        return s
+    out, w = [], 0
+    for ch in s:
+        cw = cwidth(ch)
+        if w + cw + 3 > width:
+            break
+        out.append(ch)
+        w += cw
+    return "".join(out) + "..." if width >= 3 else "".join(out)
+
+
+def _term_cols() -> int:
+    try:
+        return int(shutil.get_terminal_size((80, 24)).columns) or 80
+    except Exception:
+        return 80
 
 
 def pad(s: str, width: int, align: str = "<") -> str:
@@ -319,13 +410,21 @@ class Progress:
         if self.bytes:
             parts.append(fmt_size(self.bytes))
         parts.append(f"{rate:.0f}/s")
+        # ★ v0.9.5（第 13 輪審查）：整行一定要比視窗窄。
+        #   以前檔名用 note[:40] 裁——那是 40 個「字」，不是 40 格：40 個中文字的檔名
+        #   整行 146 格，預設視窗 120 格就折行了。折行之後 \r 只回到最後一行的開頭，
+        #   每 0.15 秒就多留下一行，畫面一直往下捲。補空白也一樣：上一次很長，
+        #   之後每一次都補到那麼長。視窗縮小也要跟著縮，所以每次都重新量。
+        limit = max(20, _term_cols() - 1)
+        head = "  ".join(parts)
+        line = head
         if note:
-            parts.append(note[:40])
-        line = "  ".join(parts)
-        # 用 dwidth 不用 len()：檔名裡的中文一個字佔兩格，
-        # 拿 len() 算補空白會補不夠，上一行比較長時尾巴會殘留在畫面上。
-        w = dwidth(line)
-        self._maxlen = max(self._maxlen, w)
+            room = limit - cwidth(head) - 2
+            if room >= 8:
+                line = head + "  " + clip(printable(note), room)
+        line = clip(line, limit)
+        w = cwidth(line)
+        self._maxlen = min(max(self._maxlen, w), limit)
         sys.stdout.write("\r" + line + " " * max(0, self._maxlen - w))
         sys.stdout.flush()
 

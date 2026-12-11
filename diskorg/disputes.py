@@ -19,13 +19,12 @@
 """
 from __future__ import annotations
 
-import csv
 import hashlib
 import os
 from collections import Counter, defaultdict
 from datetime import datetime
 
-from . import db, policy
+from . import csvsafe, db, policy
 from .pathkey import key as _pk
 
 # ---------------------------------------------------------------- 種類
@@ -704,18 +703,29 @@ def _last_finished_run() -> int:
                          " WHERE finished_at IS NOT NULL", (), 0) or 0)
 
 
-def needs_rebuild() -> bool:
-    """編目在上次整理爭議區之後有沒有變過（有掃描結束過）。
+def rebuild_reason() -> str:
+    """爭議區要不要重新整理：""（不用）／"never"（從來沒整理過，而且有掃描結束過）／
+    "changed"（上次整理之後又有掃描結束過）。
 
     用場次編號比，不用時間字串比：時間只到秒，同一秒內結束的走訪會被漏掉。
+
+    ★ v0.9.5（第 13 輪審查）：以前「從來沒整理過」一律當成要整理——全新的編目、
+      一顆碟都還沒掃，第一次進爭議區就說「編目在上次整理爭議區之後有變動
+      （有掃描結束過）」，兩句都不是真的。
     """
+    last = _last_finished_run()
     built = db.get_meta("dispute_built_run", "")
     if not built:
-        return True
+        return "never" if last > 0 else ""
     try:
-        return _last_finished_run() > int(built)
+        return "changed" if last > int(built) else ""
     except ValueError:
-        return True
+        return "never" if last > 0 else ""
+
+
+def needs_rebuild() -> bool:
+    """編目在上次整理爭議區之後有沒有變過（有掃描結束過）。"""
+    return bool(rebuild_reason())
 
 
 # ================================================================ 決定
@@ -846,7 +856,7 @@ def export_csv(path: str) -> str:
                "角色", "說明", "雜湊種類", "探測狀態", "已消失", "建議",
                "建議理由", "建議留的那份", "你的決定留的那份", "標記", "備註"]
     with open(path, "x", newline="", encoding="utf-8-sig") as fp:
-        w = csv.writer(fp)
+        w = csvsafe.writer(fp)      # Excel 打開時不當成公式（見 csvsafe.py）
         w.writerow(headers)
         for g in db.q("SELECT * FROM dispute ORDER BY kind, dispute_id"):
             flags = "、".join(FLAG_LABELS.get(f, f)

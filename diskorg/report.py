@@ -4,13 +4,12 @@
 """
 from __future__ import annotations
 
-import csv
 import html
 import json
 import os
 from datetime import datetime
 
-from . import db, disks, policy
+from . import csvsafe, db, disks, policy
 from .config import EXPORT_DIR, ensure_dirs
 from .health import verdict as hverdict
 from .kinds import kind_label
@@ -331,7 +330,7 @@ def _health_html(ov: list[dict]) -> str:
     out.extend(reason_blocks)
     if not any_checked:
         out.append('<div class="note">還沒做過健康檢查。'
-                   '主選單的「硬碟健康檢查」跑一次，或直接開始掃描'
+                   '「更多功能 → 4) 硬碟健康檢查」跑一次，或直接在首頁打碟的編號開始掃描'
                    '（掃描前會自動順便測）。</div>')
     return "".join(out)
 
@@ -978,7 +977,7 @@ def export_csvs(disk_id: int | None = None) -> list[str]:
                "相機廠牌", "相機型號", "拍攝時間", "有EXIF",
                "文件作者", "最後修改者", "縮圖"]
     with open(p, "x", newline="", encoding="utf-8-sig") as fp:
-        w = csv.writer(fp)
+        w = csvsafe.writer(fp)      # Excel 打開時不當成公式（見 csvsafe.py）
         w.writerow(headers)
         cur = db.connect().execute(sql, tuple(params))
         while True:
@@ -1133,7 +1132,7 @@ def export_csvs(disk_id: int | None = None) -> list[str]:
 def _write_csv(path, headers: list[str], rows: list[list]) -> None:
     # "x" 模式：檔案已經存在就失敗，不會蓋掉（_export_stamp 已經避開了）
     with open(path, "x", newline="", encoding="utf-8-sig") as fp:
-        w = csv.writer(fp)
+        w = csvsafe.writer(fp)      # Excel 打開時不當成公式（見 csvsafe.py）
         w.writerow(headers)
         w.writerows(rows)
 

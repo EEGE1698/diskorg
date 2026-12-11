@@ -19,7 +19,7 @@
   M 同時開兩個視窗：第二個要拿不到鎖
   N 中斷時最後一批：身分沒確認不寫
   O 第二輪盤點：新程式自己帶進來的遺失路徑
-  P 不刪檔：程式裡每一個會移除東西的地方都要在清單上、而且寫得出理由
+  P 沒有刪除鍵：程式裡每一個會移除東西的地方都要在清單上、而且寫得出理由
   Q 系統碟壞了／換電腦：外接碟上的備份要還原得回來（而且外接碟上的一個位元組都不動）
 """
 from __future__ import annotations
@@ -283,7 +283,7 @@ ck("★ 同一秒的第二份換了名字，而且還原清單看得到它（以
 
 # ═══════════════════════════════════════════════ D：封存舊編目（沒有刪除）
 ck.section("D) 封存舊編目：先做永久備份；備份失敗就不動；半途失敗整個回滾；沒有刪碟／清編目")
-ck("★ disks 模組裡沒有刪碟、清編目的函式（使用者的原則：不刪檔）",
+ck("★ disks 模組裡沒有刪碟、清編目的函式（使用者的原則：沒有刪除鍵）",
    not any(hasattr(disks, _n) for _n in ("delete_disk", "wipe_catalog_keep_disk",
                                           "_delete_catalog_rows", "_wipe_thumbs")))
 n_files = db.scalar("SELECT COUNT(*) FROM file WHERE disk_id=?", (did,), 0)
@@ -1086,7 +1086,7 @@ finally:
             os.replace(aside_q + suf, real_db_q + suf)
     db._conn = None
 
-# ═══════════════════════════════════════════════ P：不刪檔
+# ═══════════════════════════════════════════════ P：沒有刪除鍵
 ck.section("P) 程式裡每一個會「移除」東西的地方都在清單上（使用者的原則：沒有刪除）")
 import ast  # noqa: E402
 import re as _re  # noqa: E402

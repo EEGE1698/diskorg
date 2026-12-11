@@ -11,7 +11,7 @@
     失敗說得出原因、成功之後直接進程式
   C 程式出錯：錯誤經過存到 data/logs、畫面用中文說在哪裡
   D 用系統管理員權限重開：在拿鎖之前、不靠工作目錄、按「否」會問要不要繼續
-  E 主選單上方的「接下來建議做」
+  E 首頁上方的「接下來建議做」
   F 舊版留在最外層的檔案搬進 docs\\舊版留下的檔案\\（搬，不刪、不蓋）
   G 文件：README 只寫安裝與使用、連結都連得到、程式碼沒有 SyntaxWarning
   H 「環境檢查」補裝套件
@@ -37,6 +37,7 @@ import _bootstrap  # noqa: E402
 config = _bootstrap.isolate("firstrun")
 from diskorg import (__main__ as dmain, app, db, disks, firstrun, tools,  # noqa: E402
                      volumes, winadmin)
+from diskorg import __version__  # noqa: E402
 from diskorg.health import smartctl  # noqa: E402
 
 ck = _bootstrap.Checker("=" * 70 + "\nsmoke18：第一次安裝與開啟（v0.9.4）")
@@ -321,7 +322,7 @@ with Patch((se, "run_logged", fake_run_ok),
 logs = sorted(os.listdir(os.path.join(RT, "data", "logs"))) if os.path.isdir(
     os.path.join(RT, "data", "logs")) else []
 ck("★ 按 Enter（=Y）：建 .venv、裝套件、說「準備好了」、按 Enter 進程式（回傳 0）",
-   rcy == 0 and "準備好了" in outy and "進入程式主選單" in outy
+   rcy == 0 and "準備好了" in outy and "按 Enter 進入程式……" in outy
    and os.path.isfile(se.venv_python(RT)), outy[-80:])
 ck("  建 .venv 用的是正在跑的這個 Python", calls and calls[0][:3] == [sys.executable, "-m", "venv"])
 ck("  安裝紀錄寫在 data/logs/安裝紀錄_<時間>.txt，畫面有說在哪",
@@ -412,7 +413,7 @@ crash_txt = open(os.path.join(config.LOG_DIR, new_logs[0]), encoding="utf-8").re
 ck("★ 沒接住的錯誤：回傳 1、存一份「程式出錯_<時間>.txt」（在沙盒的 data/logs）",
    rc_c == 1 and len(new_logs) == 1 and _bootstrap.inside_sandbox(config.LOG_DIR), str(new_logs))
 ck("  紀錄裡有版本、Python、完整的錯誤經過",
-   "v0.9.4" in crash_txt and "Python" in crash_txt and "Traceback" in crash_txt
+   f"v{__version__}" in crash_txt and "Python" in crash_txt and "Traceback" in crash_txt
    and "測試用的錯誤 ABC" in crash_txt)
 ck("  畫面用中文說：出錯、紀錄在哪、只讀不寫、錯誤訊息是什麼",
    "程式出錯" in out_c and new_logs and new_logs[0] in out_c and "只「讀」你的硬碟" in out_c
@@ -587,18 +588,19 @@ ck("★ launch.py：先切到程式資料夾（系統管理員視窗的工作目
    and os.path.samefile(got.get("root", SB), ROOT) and got.get("argv") == ["--x"])
 
 # ═══════════════════════════════════════════════ E：接下來建議做
-ck.section("E) 主選單上方的「接下來建議做」")
-num = {k: f"{i})" for i, (k, _l) in enumerate(app.MAIN_MENU, 1)}
+ck.section("E) 首頁上方的「接下來建議做」")
+num = {k: f"更多功能 → {i})" for i, (k, _l) in enumerate(app.MAIN_MENU, 1)}
 none_have = ((tools, "have", lambda k: False), (tools, "have_pillow", lambda: False),
              (tools, "have_heif", lambda: False))
 all_have = ((tools, "have", lambda k: True), (tools, "have_pillow", lambda: True),
             (tools, "have_heif", lambda: True))
 with Patch(*none_have):
     s0 = app.next_steps(admin=False)
-ck("★ 第一次：環境檢查 → 第二份 → 登記碟，照這個順序、編號跟主選單一樣",
+ck("★ 第一次：環境檢查 → 第二份 → 接上碟，照這個順序；位置寫成「更多功能 → N)」跟選單一樣",
    len(s0) == 3 and s0[0].startswith(num["env"] + " 環境檢查") and "7 樣" in s0[0]
    and s0[1].startswith(num["settings"] + " 設定 → 編目備份的第二份")
-   and s0[2].startswith(num["disks"] + " 硬碟管理 → 偵測目前在線的碟並登記"), str(s0))
+   and s0[2].startswith("接上要整理的碟，在下面的清單打它的編號")
+   and "取個名字" in s0[2], str(s0))
 with Patch(*all_have):
     s1 = app.next_steps(admin=False)
 ck("  工具都裝好：環境檢查那一項消失", not any("環境檢查" in x for x in s1)
@@ -614,23 +616,35 @@ v = volumes.Volume(mount=DK, label="首次", serial="FR-0001", filesystem="NTFS"
 did = disks.register(v, "首次", pool="main")
 with Patch(*all_have):
     s2 = app.next_steps(admin=False)
+ck("★ v0.9.6：登記了一顆碟、設好第二份：只剩「還有 1 顆沒掃完」——健康檢查不再是獨立的一步"
+   "（一鍵掃描前會自己讀）",
+   len(s2) == 1 and s2[0].startswith("還有 1 顆沒掃完") and "打它的編號" in s2[0]
+   and not any("健康檢查" in x for x in s2), str(s2))
+cfg = config.load_settings(reload=True)
+cfg["health"]["auto_check_before_scan"] = False
+config.save_settings(cfg)
+with Patch(*all_have):
+    s2h = app.next_steps(admin=False)
     s2a = app.next_steps(admin=True)
-ck("  設好第二份、登記了一顆碟：剩健康檢查與掃描（還說讀 SMART 要用系統管理員開）",
-   len(s2) == 2 and s2[0].startswith(num["health"]) and "開始（系統管理員）" in s2[0]
-   and s2[1].startswith(num["scan"]) and "測速" in s2[1], str(s2))
+ck("  把「掃描前自動讀健康」關掉的人：才會看到健康檢查那一項（還說讀 SMART 要用系統管理員開）",
+   len(s2h) == 2 and s2h[0].startswith(num["health"]) and "開始（系統管理員）" in s2h[0]
+   and s2h[1].startswith("還有 1 顆沒掃完"), str(s2h))
 ck("  已經是系統管理員：不再提醒要用系統管理員開", "系統管理員" not in s2a[0])
+cfg = config.load_settings(reload=True)
+cfg["health"]["auto_check_before_scan"] = True
+config.save_settings(cfg)
 db.execute("UPDATE disk SET health_verdict='good', scan_state='done' WHERE disk_id=?", (did,))
 with Patch(*all_have):
     s3 = app.next_steps(admin=False)
 ck("  全部做完：什麼都不顯示", s3 == [], str(s3))
 with Patch(*all_have):
     _r, head_out = capture(app._header)
-ck("  沒有要做的事：主選單上方不出現「接下來建議做」", "接下來建議做" not in head_out)
+ck("  沒有要做的事：首頁上方不出現「接下來建議做」", "接下來建議做" not in head_out)
 db.execute("UPDATE disk SET scan_state='walking' WHERE disk_id=?", (did,))
 with Patch(*all_have):
     _r, head_out2 = capture(app._header)
-ck("  有要做的：主選單上方顯示「接下來建議做」與那一項",
-   "接下來建議做" in head_out2 and f"→ {num['scan']} 掃描硬碟" in head_out2)
+ck("  有要做的：首頁上方顯示「接下來建議做」與那一項",
+   "接下來建議做" in head_out2 and "→ 還有 1 顆沒掃完" in head_out2)
 with Patch(*none_have):
     ck("  最多三項", len(app.next_steps(admin=False, limit=3)) <= 3)
 
@@ -640,8 +654,8 @@ def raise_it(*a, **k):
 
 
 with Patch((app.report, "disk_overview", raise_it)):
-    ck("  算提示時出錯：不顯示提示，不可以擋住主選單", app.next_steps() == [])
-for label in ("偵測目前在線的碟並登記", "編目備份的第二份", "測速：只探測 20 個檔案"):
+    ck("  算提示時出錯：不顯示提示，不可以擋住首頁", app.next_steps() == [])
+for label in ("編目備份的第二份", "環境檢查", "硬碟健康檢查"):
     ck(f"  提示裡提到的「{label}」真的是選單上的字", label in app_src)
 cfg = config.load_settings(reload=True)
 cfg["backup"]["second_copy_dir"] = ""
@@ -725,8 +739,11 @@ ck("  README 不長（< 200 行）", README.count("\n") < 200, str(README.count(
 from diskorg import __version__  # noqa: E402
 ck("  README 裡的畫面跟程式現在的版本一樣", f"v{__version__}   [階段① 讀檔]" in README)
 menu_lines = [f"    {i}) {label}" for i, (_k, label) in enumerate(app.MAIN_MENU, 1)]
-ck("  README 裡的主選單就是程式現在的主選單（編號、字都一樣）",
-   all(("    " + ml) in README for ml in menu_lines))
+ck("  README 裡的「更多功能」就是程式現在的選單（編號、字都一樣）",
+   all(("    " + ml) in README for ml in menu_lines) and "更多功能" in README)
+ck("  README 的首頁畫面有「插著的硬碟」清單、「更多功能」、「0) 離開」",
+   "插著的硬碟" in README and "更多功能（報表、爭議區、設定、手動編輯硬碟…）" in README
+   and "0) 離開" in README)
 with Patch(*((tools, "have", lambda k: False), (tools, "have_pillow", lambda: True),
              (tools, "have_heif", lambda: True))):
     cfg = config.load_settings(reload=True)
