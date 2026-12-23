@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import errno
 import os
 import sys
 
@@ -259,7 +260,7 @@ cases = [
     (OSError(13, "Permission denied"), db.CAUSE_PERMISSION, "EACCES"),
     (OSError(5, "Input/output error"), db.CAUSE_IO, "EIO"),
     (OSError(2, "No such file"), db.CAUSE_MISSING, "ENOENT"),
-    (OSError(36, "File name too long"), db.CAUSE_TOO_LONG, "ENAMETOOLONG"),
+    (OSError(errno.ENAMETOOLONG, "File name too long"), db.CAUSE_TOO_LONG, "ENAMETOOLONG"),
 ]
 for exc, want, label in cases:
     got = db.classify_oserror(exc)

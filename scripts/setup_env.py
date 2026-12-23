@@ -308,7 +308,7 @@ def setup(root):
         log.write("全部完成")
         say("  [OK] 準備好了。以後雙擊「開始」就會直接進入程式。")
         say("       安裝紀錄：{0}".format(log.shown(root)))
-        pause("按 Enter 進入程式主選單……")
+        pause("按 Enter 進入程式……")
         return 0
 
     log.write("裝不起來：" + "、".join(n for _s, n in failed))

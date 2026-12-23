@@ -3,7 +3,7 @@
 識別靠卷序號（volume serial）。注意：格式化之後序號會變，
 所以提供「重新綁定」功能，讓格式化過的碟接回原本的登記資料。
 
-★ 使用者的原則：**所有內容都是移動和複製，不刪檔。**
+★ 使用者的原則：**所有內容都是移動和複製，沒有刪除鍵。**
   這個模組沒有「刪除硬碟」也沒有「清編目」——v0.9.1 以前有
   delete_disk() 與 wipe_catalog_keep_disk()，現在整個拿掉了：
     * 不想再看到某顆碟 → deactivate()（編目整份留著，隨時 reactivate()）
@@ -82,8 +82,9 @@ def match_volume(vol: Volume) -> tuple[sqlite3.Row | None, str]:
 
     ds = str(vol.extra.get("disk_serial") or "").strip()
     if ds:
-        d = db.q1("SELECT * FROM disk WHERE disk_serial=? AND disk_serial<>''",
-                  (ds,))
+        # 外接盒回報盒子自己的序號時，好幾筆登記會是同一個碟序號：卷序號也對得上的優先
+        d = db.q1("SELECT * FROM disk WHERE disk_serial=? AND disk_serial<>''"
+                  " ORDER BY (volume_serial=?) DESC, disk_id", (ds, vol.serial or ""))
         if d is not None:
             return d, "disk_serial"
 
@@ -92,6 +93,30 @@ def match_volume(vol: Volume) -> tuple[sqlite3.Row | None, str]:
         if d is not None:
             return d, "volume_serial"
     return None, ""
+
+
+def same_serial_other_volume(d: sqlite3.Row, vol: Volume) -> bool:
+    """只有實體碟序號對得上，卷序號與磁碟區 GUID 兩個都不同。
+
+    程式分不出是哪一種，要使用者選：
+      * USB 外接盒／底座回報的是盒子自己的序號——放哪顆碟進去都一樣
+      * 同一顆碟被格式化過
+    克隆碟（卷序號相同）、讀不到 GUID 的，都不算：那些不能放心登記成另一顆。
+    """
+    from . import identity
+    ds = str(vol.extra.get("disk_serial") or "").strip()
+    old_ds = (d["disk_serial"] or "").strip()
+    if not (ds and old_ds) or identity.differs("disk_serial", old_ds, ds):
+        return False
+    old_vs, vs = d["volume_serial"] or "", vol.serial or ""
+    if not (old_vs and vs) or old_vs == vs:
+        return False
+    try:
+        guid = identity.volume_guid_for(vol.mount)
+    except Exception:
+        return False
+    old_guid = d["volume_guid"] or ""
+    return bool(guid and old_guid and identity.differs("volume_guid", old_guid, guid))
 
 
 # ---------------------------------------------------------------- 登記
@@ -499,6 +524,18 @@ def guess_pool(vol: Volume) -> str:
     if fs == "NTFS":
         return "main"
     return "unassigned"
+
+
+def quick_pool(vol: Volume) -> str:
+    """首頁一鍵登記新碟時用的池：只會是「主池」或「未指定」，**絕不是媒體池**。
+
+    guess_pool() 對 exFAT 的建議是媒體池；那個建議在「登記」選單裡有一道確認
+    （_confirm_media_pool），因為媒體池會把整顆碟的檔案標成「可再取得」，
+    而重掃不會收回——私人照片被當成弄丟也沒關係，是整套系統最危險的那個方向。
+    一鍵流程不問池，所以不能照 guess_pool() 走。主池／未指定都是「未判定＝不可再生」
+    的那一邊，之後要改到「更多功能 → 硬碟管理 → 編輯」。
+    """
+    return "main" if (vol.filesystem or "").upper() == "NTFS" else "unassigned"
 
 
 def guess_portable(vol: Volume) -> bool:

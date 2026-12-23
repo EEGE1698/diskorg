@@ -8,7 +8,6 @@ from __future__ import annotations
 import copy
 import json
 import os
-import sys
 from pathlib import Path
 
 # ---------------------------------------------------------------- 專案路徑
@@ -311,6 +310,7 @@ def load_settings(reload: bool = False) -> dict:
         return _settings_cache
     user = {}
     _load_error = None
+    hint = ""
     if SETTINGS_PATH.exists():
         try:
             # utf-8-sig：用記事本存檔會加 BOM，純 utf-8 讀會讓 json.loads 直接失敗
@@ -318,20 +318,44 @@ def load_settings(reload: bool = False) -> dict:
             if not isinstance(user, dict):
                 raise ValueError("最外層不是 { … }")
         except Exception as e:  # 設定檔壞掉不該讓程式起不來
-            print(f"[警告] 設定檔讀取失敗，改用預設值：{e}", file=sys.stderr)
             user = {}
-            _load_error = str(e)
+            _load_error, hint = explain_text_file_error(e)
     merged, problems = validate_settings(_deep_merge(DEFAULTS, user))
     if _load_error:
         # ★ 以前這件事只印在 stderr，畫面上一閃就過；接著任何一個設定選單
         #   存檔，就會把**預設值**寫回去蓋掉使用者的檔案（連同裡面的
         #   second_copy_dir、工具路徑）。現在要讓啟動畫面看得到，
         #   而且 save_settings() 會先把原檔另存起來。
-        problems.insert(0, f"設定檔讀不懂，這次先用預設值：{_load_error}"
-                           "（原檔沒有被改；存設定前會先另存一份）")
+        # ★ v0.9.5（第 13 輪審查）：以前印的是 Python 的原文
+        #   （'utf-8' codec can't decode byte 0xb3…），看不出要怎麼修；
+        #   也沒說「用預設值」的後果——編目備份的第二份這次是關的。
+        problems[0:0] = [
+            f"設定檔讀不懂：{_load_error}。這次先全部用預設值——"
+            "編目備份的第二份這次不會放（掃描時只備份在本機）",
+        ] + ([hint] if hint else []) + [
+            "原檔沒有被改。在「設定」選單存檔的話，原檔會先另存成 settings.讀不懂_<時間>.json",
+        ]
     merged["_problems"] = problems
     _settings_cache = merged
     return _settings_cache
+
+
+def explain_text_file_error(e: BaseException, name: str = "config\\settings.json") -> tuple[str, str]:
+    """使用者自己會用記事本改的檔案讀不懂時：(原因, 怎麼修)，給人看的中文。"""
+    if isinstance(e, UnicodeDecodeError):
+        return ("不是 UTF-8 編碼（多半是用記事本另存新檔時，編碼選了「ANSI」）",
+                f"修法：用記事本打開 {name} →「檔案」→「另存新檔」→ 下面的「編碼」選「UTF-8」"
+                "→ 存檔，再重開程式")
+    if isinstance(e, json.JSONDecodeError):
+        return (f"第 {e.lineno} 行第 {e.colno} 個字附近的格式不對",
+                "常見原因：少了逗號或引號、最後一項後面多了逗號、路徑裡的 \\ 要寫成 \\\\。"
+                "改不回來的話，把這個檔案改名，程式會重建一份預設的")
+    if isinstance(e, OSError):
+        return (f"讀不到這個檔案（{e.strerror or e}）",
+                "多半是被別的程式開著，或沒有權限。關掉其他程式再開一次")
+    if isinstance(e, ValueError):
+        return (str(e), "")
+    return (f"{type(e).__name__}: {e}", "")
 
 
 def save_settings(settings: dict) -> None:

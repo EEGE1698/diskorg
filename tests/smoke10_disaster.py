@@ -218,6 +218,7 @@ db.DB_PATH = config.DB_PATH
 db.init_db()
 from diskorg import disks, identity, scanner
 identity.volume_guid_for = lambda m: "{{GUID-K}}"
+identity.IS_WINDOWS = False      # 跟父行程的 isolate() 一樣：假碟是資料夾
 _orig = scanner._write_batch if hasattr(scanner, "_write_batch") else None
 n = {{"i": 0}}
 _real_commit = scanner._safe_commit

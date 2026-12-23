@@ -116,6 +116,14 @@ def isolate(tag: str):
     s.setdefault("backup", {})["second_copy_dir"] = ""
     s["backup"]["second_copy_id"] = ""
     assert_sandboxed()
+    # 測試用的「硬碟」是暫存資料夾，不是磁碟機根目錄。Windows 讀不到資料夾的卷序號，
+    # 掃描會停在「無法確認身分」——所以身分偵測走開發環境（非 Windows）那條路。
+    # 真的磁碟區身分偵測由 docs/真機驗證清單.md 負責。
+    from diskorg import identity, volumes
+    identity.IS_WINDOWS = False
+    # PowerShell 查型號與碟序號一次要好幾秒（開發環境沒有這一步），
+    # 會讓「剛改過的檔案要複驗」那幾項超過時間窗、測不到
+    volumes._enrich_windows = lambda vols: None
     return config
 
 
