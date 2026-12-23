@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import stat
 from dataclasses import dataclass, field
 
 from . import db, disks, scanner
@@ -62,6 +61,8 @@ def _unfinished(disk) -> bool:
     walk = disk["walk_status"] or "never"
     if state == "never" and walk == "never":
         return False
+    if walk == "done" and state == "incomplete":
+        return False        # 走完了，只是有檔案讀不到；說「沒掃完」會讓人一直重掃
     return state != "done" or walk in scanner.INCOMPLETE_STATES or walk in (
         "walking", "probing", "aborted")
 
@@ -82,13 +83,13 @@ def _same_disk(vol: Volume, online: list[Volume]) -> list[Volume]:
 
 
 def classify(vol: Volume, online: list[Volume]) -> Arrival:
-    judged = disks.judge_volume(vol)
-    peers = _same_disk(vol, online) if vol.read_status == "ok" else []
     if vol.read_status == "locked":
         return Arrival("locked", vol, facts=[f"{_mount_label(vol.mount)} 已上鎖,解鎖後會自動辨識"])
     if vol.read_status != "ok":
         return Arrival("unreadable", vol,
                        facts=[f"{_mount_label(vol.mount)} 讀不到（錯誤碼 {vol.win32_error}）"])
+    judged = disks.judge_volume(vol)
+    peers = _same_disk(vol, online)
     kind = judged["status"]
     if kind == "uncertain":
         candidates = sorted(
@@ -106,11 +107,11 @@ def classify(vol: Volume, online: list[Volume]) -> Arrival:
     disk = disks.get_disk(disk_id)
     if disk is None:
         return Arrival("uncertain", vol, facts=["找不到對應的登記資料"], same_disk=peers)
+    facts = [] if disk["active"] else ["已停用"]
     if _unfinished(disk):
         return Arrival("unfinished", vol, disk_id=disk_id,
-                       facts=["上次掃描沒有完成"], same_disk=peers)
+                       facts=facts + ["上次掃描沒有完成"], same_disk=peers)
 
-    facts = []
     scan_date = _scan_date(disk["scan_completed_at"])
     if scan_date:
         facts.append(f"上次掃描 {scan_date}")
@@ -124,8 +125,12 @@ def classify(vol: Volume, online: list[Volume]) -> Arrival:
                 facts.append(f"已用空間比上次多 {_size(delta)}")
             else:
                 facts.append(f"已用空間比上次少 {_size(-delta)}")
-    else:
+    elif disk["scan_state"] != "incomplete":
         facts.append("尚未掃描")
+    if disk["scan_state"] == "incomplete":
+        failed = db.scalar("SELECT COUNT(*) FROM file WHERE disk_id=? AND probe_state='failed'"
+                           " AND missing_since IS NULL", (disk_id,), 0)
+        facts.append(f"上次掃描有 {failed:,} 個檔案讀不到")
     return Arrival("known", vol, disk_id=disk_id, facts=facts, same_disk=peers)
 
 
@@ -165,15 +170,15 @@ def compare(vol: Volume, disk_id: int, top_names: list[str] | None = None
     disk = disks.get_disk(disk_id)
     if disk is None:
         raise ValueError(f"找不到硬碟登記：{disk_id}")
-    registered_capacity = disk["capacity_bytes"]
+    registered_capacity = disk["capacity_bytes"] or None      # 手動建檔沒填就是 0
     current_capacity = vol.capacity_bytes if vol.read_status == "ok" and vol.capacity_bytes else None
     old_used = None
     if registered_capacity is not None and disk["free_bytes"] is not None:
         old_used = _used(registered_capacity, disk["free_bytes"])
     new_used = (_used(vol.capacity_bytes, vol.free_bytes)
                 if vol.read_status == "ok" else None)
-    old_serial = disk["smart_serial"]
-    new_serial = vol.extra.get("drive_serial") or vol.extra.get("smart_serial")
+    old_serial = disk["smart_serial"] or None
+    new_serial = vol.extra.get("drive_serial") or vol.extra.get("smart_serial") or None
     old_folders = _folder_names(disk_id)
     rows = [
         ("容量", _size(int(registered_capacity)) if registered_capacity is not None else "讀不到",
@@ -190,7 +195,10 @@ def compare(vol: Volume, disk_id: int, top_names: list[str] | None = None
         ("硬碟序號", _value_text(old_serial), _value_text(new_serial),
          _result(old_serial, new_serial, casefold=True)),
     ]
-    if top_names is None:
+    if not old_folders and not disk["scan_completed_at"]:
+        now_folder_text = "讀不到" if top_names is None else _shown_names(top_names)
+        folder_result = "無法比對"      # 登記那邊沒掃過，空的不代表沒有資料夾
+    elif top_names is None:
         now_folder_text = "讀不到"
         folder_result = "無法比對"
     else:
@@ -201,7 +209,8 @@ def compare(vol: Volume, disk_id: int, top_names: list[str] | None = None
                          "部分相同" if old_set & new_set else "不同")
         now_folder_text = _shown_names(now_names)
     rows.extend([
-        ("最上層資料夾", _shown_names(old_folders), now_folder_text, folder_result),
+        ("最上層資料夾", _shown_names(old_folders) if old_folders or disk["scan_completed_at"]
+         else "尚未掃描", now_folder_text, folder_result),
         ("上次掃描日期", _scan_date(disk["scan_completed_at"]) or "讀不到", "－", "無法比對"),
     ])
     return rows

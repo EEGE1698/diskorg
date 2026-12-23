@@ -138,5 +138,31 @@ ck("只回傳一般最上層資料夾", arrive.top_folders(str(mount)) == ["頂�
    str(arrive.top_folders(str(mount))))
 ck("無法讀取掛載點回傳 None", arrive.top_folders(str(mount / "missing")) is None)
 
+ck.section("容易誤導的情況")
+disks.update_disk(did, scan_state="incomplete", walk_status="done")
+db.execute("INSERT INTO file(disk_id,rel_path,path_key,name,size_bytes,probe_state)"
+           " VALUES(?,'壞.jpg','壞.jpg','壞.jpg',1,'failed')", (did,))
+got = arrive.classify(vol(), [])
+ck("★ 走完了只是有檔案讀不到：不說沒掃完，說有幾個讀不到",
+   got.kind == "known" and "上次掃描有 1 個檔案讀不到" in got.facts, str(got.facts))
+disks.update_disk(did, scan_completed_at=None)
+got = arrive.classify(vol(), [])
+ck("  從來沒有完整掃完過的，也不會說成尚未掃描",
+   got.kind == "known" and "尚未掃描" not in got.facts, str(got.facts))
+disks.update_disk(did, scan_state="offline", walk_status="offline", active=0)
+got = arrive.classify(vol(), [])
+ck("  掃到一半拔掉：沒掃完；停用的有註明",
+   got.kind == "unfinished" and got.facts == ["已停用", "上次掃描沒有完成"], str(got.facts))
+manual = disks.register_manual("手動建檔")
+rows = {r[0]: r for r in arrive.compare(vol(), manual, ["文件"])}
+ck("★ 登記那邊沒資料（沒填容量、沒掃過）：無法比對，不說不同",
+   rows["容量"][3] == rows["最上層資料夾"][3] == "無法比對"
+   and rows["最上層資料夾"][1] == "尚未掃描", str(rows))
+seen = []
+real, disks.judge_volume = disks.judge_volume, lambda *a, **k: seen.append(1)
+arrive.classify(vol(read_status="locked"), [])
+disks.judge_volume = real
+ck("  上鎖的硬碟不去判定是哪一顆", not seen)
+
 db.close()
 sys.exit(ck.finish())

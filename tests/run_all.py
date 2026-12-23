@@ -59,6 +59,9 @@ ORDER = [
     ("smoke24_upgrade_v10.py", "v9→v10 升級、身分紀錄、健檢結果重算、一行提醒"),
     ("smoke25_volumes_read.py", "讀磁碟區：身分欄位、上鎖、讀不到"),
     ("smoke26_events.py", "磁碟錯誤歸給當時接著的那一顆"),
+    ("smoke27_plugwatch.py", "偵測接上／拔除、倒數、不阻塞輸入"),
+    ("smoke28_nav.py", "選單：最多三項、0 返回、Q 離開"),
+    ("smoke29_arrive.py", "辨識之後該進哪一頁、對照表"),
     ("smoke_flow.py", "同一份編目連續走完整個流程"),
 ]
 
