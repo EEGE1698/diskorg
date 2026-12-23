@@ -54,11 +54,17 @@ CRITICAL_GROWTH = ["reallocated", "pending", "uncorrectable",
                    "reported_uncorrect", "media_errors"]
 
 ORDER = {"good": 0, "unknown": 1, "watch": 2, "danger": 3}
-LABELS = {"good": "良好", "watch": "注意", "danger": "危險", "unknown": "讀不到"}
+LABELS = {"good": "正常", "watch": "有過紀錄", "danger": "建議備份",
+          "unknown": "無法讀取"}
+NOT_CHECKED = "未健檢"
+
+# 壞區塊事件多久以內算「現在的問題」。更早的只當紀錄看：硬碟會把壞區塊換掉，
+# 幾個月前發生過一次、之後沒再出現，不代表現在有危險。
+RECENT_EVENT_DAYS = 30
 
 
-def label(v: str) -> str:
-    return LABELS.get(v, v or "?")
+def label(v: str | None) -> str:
+    return LABELS.get(v, v) if v else NOT_CHECKED
 
 
 def worse(a: str, b: str) -> str:
@@ -175,17 +181,21 @@ def judge(snap: dict, prev=None, disk=None) -> tuple[str, list[str]]:
 
     wee = _i(snap.get("win_event_errors"))
     if wee > 0:
-        flag("watch", f"Windows 事件記錄裡有 {wee} 筆這顆碟的錯誤。")
-        for e in (snap.get("_events") or []):
-            if e.get("Id") in (7, 52):
-                flag("danger", f"事件 {e['Id']}：{_event_zh(e['Id'])}"
-                               f"（{e.get('Time', '')}）")
-                break
+        last = max((str(e.get("Time") or "") for e in (snap.get("_events") or [])),
+                   default="")
+        flag("watch", f"Windows 事件記錄裡有 {wee} 筆這顆碟的錯誤"
+                      + (f"（最近一次 {event_day(last)}）。" if last else "。"))
+        serious = [e for e in (snap.get("_events") or []) if e.get("Id") in (7, 52)]
+        if serious:
+            e = max(serious, key=lambda x: str(x.get("Time") or ""))
+            flag("danger" if _is_recent(e.get("Time")) else "watch",
+                 f"{event_day(e.get('Time'))} "
+                 + ("曾有壞區塊紀錄。" if e["Id"] == 7 else "曾預告即將故障。"))
     elif snap.get("_events_attributable") is False:
         total = _i(snap.get("_events_system_total"))
         reasons.append(
-            "事件記錄這一項沒有結論：認不出這顆碟是 Windows 的第幾號實體碟，"
-            f"沒辦法把事件歸給它（系統裡目前有 {total} 筆磁碟相關事件）。"
+            "事件記錄這一項沒有結論：讀不到接碟紀錄或這顆硬碟的分割表，"
+            f"沒辦法確認錯誤是不是它的（系統裡目前有 {total} 筆磁碟相關事件）。"
             "這不代表沒事，只代表查不出來。")
 
     # ---------------- 讀不到任何 SMART
@@ -195,7 +205,9 @@ def judge(snap: dict, prev=None, disk=None) -> tuple[str, list[str]]:
         if wee == 0 and sre == 0:
             reasons.insert(0,
                            "讀不到 SMART（外接盒可能不支援傳遞，或沒有系統管理員權限）。"
-                           "事件記錄與掃描讀取都沒發現問題，但這不等於碟是好的。")
+                           + ("掃描讀取" if snap.get("_events_attributable") is False
+                              else "事件記錄與掃描讀取都")
+                           + "沒發現問題，但這不等於碟是好的。")
         else:
             reasons.insert(0, "讀不到 SMART，以下判斷只根據事件記錄與掃描結果。")
 
@@ -205,6 +217,36 @@ def judge(snap: dict, prev=None, disk=None) -> tuple[str, list[str]]:
         # 判定是良好、但有附註（例如事件記錄查不出來）時，別讓附註看起來像警告
         reasons.insert(0, "SMART 各項數值正常。")
     return v, reasons
+
+
+def _is_recent(when) -> bool:
+    # 從今天算，不從那次健檢的日期算：重算舊紀錄時，舊日期會讓早就過去的事件變成「最近」
+    from datetime import datetime, timedelta
+    try:
+        t = datetime.fromisoformat(str(when)[:19])
+    except ValueError:
+        return True      # 時間看不懂就當成最近的：寧可多提醒一次
+    return datetime.now() - t <= timedelta(days=RECENT_EVENT_DAYS)
+
+
+def event_day(when) -> str:
+    s = str(when or "")
+    try:
+        return f"{int(s[5:7])}/{int(s[8:10])}"
+    except ValueError:
+        return "某一天"
+
+
+def reminder(v: str | None, reasons: list[str]) -> str:
+    """一行小字：只寫事實。沒有需要提醒的就回空字串。"""
+    if v not in ("watch", "danger"):
+        return ""
+    for text in reasons:
+        if "壞區塊" in text or "即將故障" in text:
+            return text.rstrip("。") + "，重要檔案請另存一份"
+    fact = next((x for x in reasons if "SMART 各項" not in x and "讀不到 SMART" not in x), "")
+    fact = fact.split("。")[0].split(" ——")[0]
+    return f"{fact or '健檢有過異常紀錄'}，重要檔案請另存一份"
 
 
 def advice(v: str, snap: dict) -> list[str]:
@@ -227,7 +269,7 @@ def advice(v: str, snap: dict) -> list[str]:
             "程式要用系統管理員權限執行才讀得到 SMART。",
             "真的讀不到就靠事件記錄與掃描讀取失敗兩個來源判斷。",
         ]
-    return ["目前沒有異常。每次掃描前都會自動再測一次，數字有變會告訴你。"]
+    return ["目前沒有異常。想再看的時候，隨時可以再做一次健檢。"]
 
 
 _ZH = {
@@ -254,12 +296,6 @@ def zh(key: str) -> str:
 
 
 _zh = zh
-
-
-def _event_zh(eid: int) -> str:
-    from .winevent import describe
-    return describe(eid)
-
 
 def _i(v) -> int:
     try:

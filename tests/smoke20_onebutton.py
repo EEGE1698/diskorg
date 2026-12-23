@@ -285,7 +285,7 @@ with Patch(*BASE):
        and "補測新增與有變動的" in labels["known"], labels["known"])
     ck("  新碟：說第一次見、取名後直接掃", "新碟（第一次見）→ 取名後直接掃" in labels["new"]
        and "新增磁碟區" in labels["new"], labels["new"])
-    ck("  身分對不上：說不會自動掃", "身分對不上" in labels["suspect"]
+    ck("  身分對不上：說不會自動掃", "無法確定" in labels["suspect"]
        and "不會自動掃" in labels["suspect"], labels["suspect"])
     ck("  已停用：說已停用", "已停用" in labels["inactive"], labels["inactive"])
     db.execute("UPDATE disk SET scan_state='never' WHERE disk_id=?", (did_old,))
@@ -671,17 +671,17 @@ with Patch(*BASE):
     _r, out, asked = run(app._quick_go, e_new5, inputs=["不該問"])
     ck("  新碟：清單畫好之後它已經被登記了：不再登記一次", n_disks() == n1 and not SCANS and not asked)
 
-    # 身分對不上：不自動掃；唯一會問的一題預設是 N
+    # 身分對不上：不自動掃；唯一會問的一題沒有預設，直接按 Enter 什麼都不做
     PLUGGED[:] = [v_sus_now]
     e_sus = next(e for e in app._plugged_in()[0] if e["kind"] == "suspect")
     reset_spies()
     ser0 = disks.get_disk(did_sus)["volume_serial"]
-    _r, out, asked = run(app._quick_go, e_sus, inputs=[""])
-    ck("★ 身分對不上的碟：不自動掃；問「是不是同一顆」，直接按 Enter = 否（保持原狀）",
-       not SCANS and sum("[y/N]" in p for p in asked) == 1 and "保持原狀" in out
+    _r, out, asked = run(app._quick_go, e_sus, inputs=["", "0", ""])
+    ck("★ 身分對不上的碟：不自動掃；列出對照問是哪一種，Enter 不算回答，0 = 保持原狀",
+       not SCANS and "卷序號" in out and "保持原狀" in out
        and disks.get_disk(did_sus)["capacity_bytes"] == 10 ** 12, str([p.strip() for p in asked]))
     reset_spies()
-    _r, out, asked = run(app._quick_go, e_sus, inputs=["y", ""])
+    _r, out, asked = run(app._quick_go, e_sus, inputs=["1", ""])
     ck("  使用者明說「就是同一顆」：更新登記，但還是不會自動開掃（要再打一次編號）",
        not SCANS and disks.get_disk(did_sus)["capacity_bytes"] == 4 * 10 ** 11
        and "再打一次它的編號" in out, str(SCANS))
@@ -694,7 +694,7 @@ with Patch(*BASE):
     e_sus2 = next(e for e in app._plugged_in()[0] if e["kind"] == "suspect")
     PLUGGED[:] = [vol(D_SUS, "OB-SUS1", label="可疑", cap=3 * 10 ** 11)]
     reset_spies()
-    _r, out, asked = run(app._quick_go, e_sus2, inputs=["y"])
+    _r, out, asked = run(app._quick_go, e_sus2, inputs=["1"])
     ck("★ 身分對不上的碟：清單畫好之後換成第三顆碟——不問「是不是同一顆」、不改登記（不會把別顆碟的身分寫進去）",
        not SCANS and not asked and "剛才變了" in out
        and disks.get_disk(did_sus)["capacity_bytes"] == 10 ** 12, str(asked))
@@ -702,12 +702,12 @@ with Patch(*BASE):
     # 舊的「偵測並登記」裡的多選版（_resolve_suspects）：這一版把單顆的那一題抽出來兩邊共用
     PLUGGED[:] = [v_sus_now]
     sus_list = disks.match_online(write=False)[2]
-    _r, out, asked = run(app._resolve_suspects, sus_list, inputs=["1", ""])
-    ck("  舊的「偵測並登記」：身分對不上的多選 → 單顆那一題直接按 Enter = 否，保持原狀",
-       "保持原狀" in out and sum("[y/N]" in p for p in asked) == 1
+    _r, out, asked = run(app._resolve_suspects, sus_list, inputs=["1", "0"])
+    ck("  舊的「偵測並登記」：身分對不上的多選 → 單顆那一題選 0，保持原狀",
+       "保持原狀" in out
        and disks.get_disk(did_sus)["capacity_bytes"] == 10 ** 12, str([p.strip() for p in asked]))
-    _r, out, asked = run(app._resolve_suspects, sus_list, inputs=["1", "y"])
-    ck("  舊的「偵測並登記」：答 y 才更新登記", disks.get_disk(did_sus)["capacity_bytes"] == 4 * 10 ** 11
+    _r, out, asked = run(app._resolve_suspects, sus_list, inputs=["1", "1"])
+    ck("  舊的「偵測並登記」：選「是同一顆」才更新登記", disks.get_disk(did_sus)["capacity_bytes"] == 4 * 10 ** 11
        and "已更新" in out)
     db.execute("UPDATE disk SET capacity_bytes=? WHERE disk_id=?", (10 ** 12, did_sus))
 
@@ -724,31 +724,19 @@ with Patch(*BASE):
     PLUGGED[:] = [v_old]
     put(D_OLD, "d0/h.txt", b"health")
     reset_spies()
-    HEALTH.update(verdict="danger", reasons=["重新配置磁區 120", "待處理磁區 8"])
+    HEALTH.update(verdict="danger", reasons=["event"])
     with Patch((ui, "ask_yes_no", boom_yn)):
         _r, out, asked = run(app._home, inputs=["1"])
-    ck("★ 掃描前自動讀健康；判定危險：提醒一次、不問、照掃（沒有「還是要繼續嗎？」）",
-       HEALTH_CALLS == [did_old] and "判定：" in out and "判定為危險" in out
-       and "不要把「不可再生」的資料規劃到這顆碟上" in out and len(SCANS) == 1
-       and not has_yn(asked), out[-600:])
+    ck("★ 健檢是選配：一鍵掃描前不會自己跑健檢，也不問",
+       not HEALTH_CALLS and len(SCANS) == 1 and not has_yn(asked), out[-400:])
     reset_spies()
-    HEALTH["raise"] = RuntimeError("模擬：讀不到")
-    put(D_OLD, "d0/h2.txt", b"health2")
-    _r, out, asked = run(app._home, inputs=["1"])
-    ck("  健康檢查出一般錯誤：說跳過，照掃", "健康檢查跳過" in out and len(SCANS) == 1)
-    reset_spies()
-    HEALTH["raise"] = KeyboardInterrupt()
-    put(D_OLD, "d0/h3.txt", b"health3")
-    _r, out, asked = run(app._home, inputs=["1"])
-    ck("  健康檢查按 Ctrl+C：只跳過健康檢查，掃描照跑、程式不會被關掉",
-       "已跳過健康檢查，繼續掃描" in out and len(SCANS) == 1)
+    for boom, text in ((RuntimeError("模擬：讀不到"), "檢查失敗"),
+                       (KeyboardInterrupt(), "已停止健檢")):
+        HEALTH["raise"] = boom
+        with Patch((app, "_health_precheck", lambda *a, **k: True)):
+            _r, out, asked = run(app._health_check_all, inputs=[""])
+        ck(f"  手動健檢遇到 {type(boom).__name__}：說「{text}」，程式不會被關掉", text in out, out[-300:])
     HEALTH["raise"] = None
-    HEALTH.update(verdict="danger", reasons=["x"])
-    d_ = disks.get_disk(did_old)
-    v_ = PLUGGED[0]
-    _r, out, asked = run(app._auto_health_check, d_, v_, inputs=["n"])
-    ck("★ 舊的「掃描硬碟」選單沒變：危險時還是會問，答 N 就不掃（回傳 False）",
-       _r is False and sum("[Y/n]" in p for p in asked) == 1)
     HEALTH.update(verdict="good", reasons=[])
 
     # ═════════════════════════════════════════════ F：結構
@@ -773,17 +761,12 @@ with Patch(*BASE):
                 offenders.append(f"{name}:{node.lineno} {node.func.attr}")
     ck("★ 首頁一鍵的程式裡沒有 Y/N、選池、選型式、選模式（只剩取名與打編號）",
        not offenders, "; ".join(offenders))
-    qs = fns["_quick_scan"]
-    health_kw = [kw for n in ast.walk(qs) if isinstance(n, ast.Call)
-                 and getattr(n.func, "id", "") == "_auto_health_check"
-                 for kw in n.keywords if kw.arg == "ask_on_danger"]
-    ck("  一鍵呼叫健康檢查時明確傳 ask_on_danger=False",
-       len(health_kw) == 1 and isinstance(health_kw[0].value, ast.Constant)
-       and health_kw[0].value.value is False)
-    ck("  只有「身分對不上」那一題還會問（在 _resolve_one_suspect 裡，預設 N）",
-       any(isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "ask_yes_no"
-           for n in ast.walk(fns["_resolve_one_suspect"]))
-       and "default=False" in ast.get_source_segment(src, fns["_resolve_one_suspect"]))
+    calls = {getattr(n.func, "attr", "") for f in ("_quick_scan", "_scan_one")
+             for n in ast.walk(fns[f]) if isinstance(n, ast.Call)}
+    ck("  兩條掃描路徑都不會呼叫健檢", "check_disk" not in calls, str(sorted(calls)))
+    ck("  只有「身分對不上」那一題還會問（在 _resolve_one_suspect 裡）",
+       any(isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "ask_menu"
+           for n in ast.walk(fns["_resolve_one_suspect"])))
     ck("  main() 進的是首頁；整份舊主選單搬進「更多功能」",
        "_home()" in ast.get_source_segment(src, fns["main"])
        and "更多功能" in ast.get_source_segment(src, fns["menu_more"])

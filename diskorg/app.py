@@ -12,7 +12,7 @@ from .config import (CONFIG_DIR, EXPORT_DIR, EXCLUDE_RULES_PATH,
                      KEYWORD_RULES_PATH, SETTINGS_PATH, ensure_dirs,
                      load_settings, save_settings,
                      write_default_settings_if_missing)
-from .volumes import Volume, list_volumes
+from .volumes import Volume, list_unreadable, list_volumes
 
 
 # ================================================================ 進入點
@@ -68,6 +68,7 @@ def main() -> int:
 
     # 上次如果是被強制關閉／斷電，scan_run 會停在 running、碟會停在 walking。
     # 開機時收拾掉，否則歷史紀錄是錯的，碟也會一直看起來像「掃描中」。
+    _refresh_stale_health()
     problems = load_settings(reload=True).get("_problems") or []
     if problems:
         ui.warn("設定檔有問題，已自動改回安全值（config/settings.json）：")
@@ -312,20 +313,10 @@ def next_steps(ov: list[dict] | None = None, admin: bool | None = None,
             steps.append(f"{_menu_no('settings')} 設定 → 編目備份的第二份 —— "
                          "接上一顆外接碟，按數字選它")
         if not active:
-            # v0.9.6：登記、健康檢查、掃描都收進「選碟一鍵」，不再是三個選單
+            # v0.9.6：登記、掃描都收進「選碟一鍵」（健檢是選配，不列進建議），不再是三個選單
             steps.append("接上要整理的碟，在下面的清單打它的編號 —— "
                          "第一次會請你取個名字，然後直接開始掃")
         else:
-            # 一鍵掃描前會自動讀健康；那個開關被關掉的人才需要手動檢查的提示
-            auto_health = (load_settings().get("health") or {}).get(
-                "auto_check_before_scan", True)
-            unchecked = [d for d in active if not d.get("health")]
-            if unchecked and not auto_health:
-                if admin is None:
-                    from . import winadmin
-                    admin = winadmin.is_admin()
-                steps.append(f"{_menu_no('health')} 硬碟健康檢查 —— 還有 {len(unchecked)} 顆沒檢查"
-                             + ("" if admin else "（讀 SMART 要用「開始（系統管理員）」開程式）"))
             unscanned = [d for d in active if d.get("scan_state") != "done"]
             if unscanned:
                 steps.append(f"還有 {len(unscanned)} 顆沒掃完 —— "
@@ -405,9 +396,7 @@ def _plug_label(e: dict, ov_by_id: dict) -> str:
         what = _known_action(ov_by_id.get(d["disk_id"]), d)
     elif kind == "suspect":
         name = f"{d['nickname']}？"
-        what = ("⚠ 同一個序號、不同磁碟區 → 打編號選：新碟或格式化過"
-                if disks.same_serial_other_volume(d, v)
-                else "⚠ 身分對不上，不會自動掃（打編號看原因）")
+        what = "⚠ 無法確定，不會自動掃 → 打編號選：同一顆或另一顆"
     else:  # inactive
         name = d["nickname"]
         what = "已停用（打編號看怎麼重新啟用）"
@@ -430,6 +419,10 @@ def _home() -> None:
         ui.section("插著的硬碟 —— 打編號就開始（認得的補測沒測過的檔，新的取名後直接掃）")
         if err:
             ui.warn(f"讀不到目前插著的磁碟區（{err}）。")
+        for v in list_unreadable():
+            ui.info(f"{v.mount} " + ("已上鎖：先在檔案總管輸入 BitLocker 密碼解鎖，再按 Enter"
+                                     if v.read_status == "locked"
+                                     else f"無法讀取（錯誤碼 {v.win32_error}）"))
         if not entries:
             ui.info("（沒有偵測到可以掃的碟。接上硬碟之後，直接按 Enter 重新偵測。）")
         for i, e in enumerate(entries, start=1):
@@ -456,7 +449,7 @@ def _same_volume(a: Volume, b: Volume) -> bool:
     剩餘空間每秒都在變，不能比；容量與實體碟序號要比——克隆碟與 exFAT 撞號的碟
     卷序號一模一樣，只有這兩個會不一樣。
     **讀不到（空的）不算不一樣**：實體碟序號要跑 PowerShell 才拿得到，外接碟常常逾時；
-    只有兩邊都讀到、而且不同，才當成換了碟（跟 disks.identity_conflict() 同一個語意）。
+    只有兩邊都讀到、而且不同，才當成換了碟。
     """
     if a.mount != b.mount or a.serial != b.serial:
         return False
@@ -467,7 +460,11 @@ def _same_volume(a: Volume, b: Volume) -> bool:
         return False
     sa = str(a.extra.get("disk_serial") or "").strip()
     sb = str(b.extra.get("disk_serial") or "").strip()
-    return not (sa and sb and sa != sb)
+    if sa and sb and sa != sb:
+        return False
+    # 同一個轉接器換了硬碟，序號不會變，分割表才會
+    ta, tb = disks.observed(a)["table_id"], disks.observed(b)["table_id"]
+    return not (ta and tb and ta != tb)
 
 
 def _still_there(e: dict) -> dict | None:
@@ -575,8 +572,8 @@ def _quick_register(v: Volume):
     ui.ok(f"已登記 [{did}] {nickname}（{v.filesystem or '未知FS'}，"
           f"{ui.fmt_size(v.capacity_bytes)}，歸「{disks.POOLS[pool]}」）")
     ui.info("池、碟片型式、備註要改：更多功能 → 1) 硬碟管理 → 編輯硬碟資料。")
-    if not (d["volume_guid"] or "") and not (d["disk_serial"] or ""):
-        ui.warn("這次讀不到磁碟區 GUID，也讀不到實體碟序號。")
+    if not (d["volume_guid"] or "") and not (d["table_id"] or ""):
+        ui.warn("這次讀不到磁碟區 GUID，也讀不到分割表。")
         ui.info("這顆碟之後只能靠卷序號認，而卷序號擋不住克隆碟；下次插上讀得到會自動補上。")
     return d
 
@@ -589,7 +586,7 @@ def _scan_has_news(res: dict) -> bool:
 
 
 def _quick_scan(d, v: Volume) -> None:
-    """一鍵：讀健康 → 重新走訪 → 補測沒測過的檔 → 存快照。全程不問 Y/N。"""
+    """一鍵：重新走訪 → 補測沒測過的檔 → 存快照。全程不問 Y/N。"""
     did = d["disk_id"]
     st = disks.disk_stats(did)
     ui.section(f"掃描 [{did}] {d['nickname']}   {v.mount}")
@@ -603,11 +600,8 @@ def _quick_scan(d, v: Volume) -> None:
     else:
         ui.info("第一次掃這顆碟：先走訪全部目錄，再逐檔探測（雜湊、metadata、縮圖）。")
 
-    try:
-        _auto_health_check(d, v, ask_on_danger=False)
-    except KeyboardInterrupt:
-        ui.info("")
-        ui.warn("已跳過健康檢查，繼續掃描。")
+    _refresh_stale_health()
+    _health_reminder(d)
 
     missing = [k for k in ("ffprobe", "exiftool", "sevenzip") if not tools.have(k)]
     if missing:
@@ -725,15 +719,15 @@ def _show_disk_table() -> None:
             f'{d["pending"]:,}' if d["pending"] else "",
             f'{d.get("partial", 0):,}' if d.get("partial") else "",
             f'{d["missing"]:,}' if d.get("missing") else "",
-            _VERDICT_MARK.get(d["health"], d["health"] or "未檢查"),
+            hverdict.label(d["health"]),
             "" if d["active"] else "停用",
         ])
     ui.table(["#", "暱稱", "狀態", "FS", "池", "容量", "剩餘", "已編目",
               "掃描", "待探測", "metadata缺", "已消失", "健康", ""], rows)
     _online_warn()
     if bad_ids:
-        ui.warn("有碟顯示「⚠身分不符」：卷序號對上了，但 GUID 或實體碟序號不同。")
-        ui.info("可能是克隆碟，也可能是原碟被格式化過——後者請用「重新綁定」。")
+        ui.warn("有碟顯示「⚠身分不符」：插著的硬碟像它，但沒辦法確定。")
+        ui.info("回首頁打它的編號，可以選「是同一顆」或「是另一顆」。")
 
 
 _ONLINE_CACHE: dict = {"at": 0.0, "val": None, "err": ""}
@@ -849,8 +843,8 @@ def _register_one(v: Volume) -> None:
     # 重新綁定時兩個都讀不到會提醒，登記時也要（以前登記這裡不講）
     d_new = disks.get_disk(did)
     if d_new is not None and not (d_new["volume_guid"] or "") \
-            and not (d_new["disk_serial"] or ""):
-        ui.warn("這次讀不到磁碟區 GUID，也讀不到實體碟序號。")
+            and not (d_new["table_id"] or ""):
+        ui.warn("這次讀不到磁碟區 GUID，也讀不到分割表。")
         ui.info("這顆碟之後只能靠卷序號認，而卷序號擋不住克隆碟。")
         ui.info("下次插上時如果讀到了會自動補上。")
 
@@ -870,7 +864,7 @@ def _confirm_media_pool(pool: str) -> str:
         return pool
     ui.warn("媒體池的定義是「不備份」，所以這顆碟上的檔案會被標成「可再取得」。")
     ui.info("意思是：弄丟了你有辦法再拿到（電影、電視劇、能再下載的東西）。")
-    ui.info("第③段會允許把它們放到健康判定「危險」的碟上，")
+    ui.info("第③段會允許把它們放到健檢結果「建議備份」的碟上，")
     ui.info("第④段搬家時也不會替它們另外多留一份。")
     if ui.ask_yes_no(
             "這顆碟裡確實沒有「弄丟就再也拿不到」的東西（自己拍的照片、"
@@ -1035,28 +1029,21 @@ def _resolve_one_suspect(d, v: Volume, why: str):
     """
     ui.section(f"[{d['disk_id']}] {d['nickname']}")
     ui.info(why)
-    if disks.same_serial_other_volume(d, v):
-        ui.info(f"它回報的實體序號跟「{d['nickname']}」一樣，但卷序號與磁碟區 GUID 都不同。")
-        ui.info("USB 外接盒／底座常常回報盒子自己的序號（換哪顆碟都一樣）；格式化過也會這樣。")
-        ui.info("（其實是別顆登記過的碟的話，選 0，再到 更多功能 → 1) 硬碟管理 → 重新綁定。）")
-        c = ui.ask_menu("這是哪一種？", [
-            ("new", "另一顆碟（盒子裡換了碟）→ 登記成新碟"),
-            ("same", f"就是「{d['nickname']}」，只是格式化過 → 更新它的登記"),
-        ], back_label="先不要")
-        if c == "new":
-            return "new"
-        same = c == "same"
-    else:
-        same = ui.ask_yes_no("確認這就是同一顆碟，用現在讀到的資料更新登記？",
-                             default=False)
-    if same:
+    _compare_table(d, v)
+    c = ui.ask_menu("這是哪一種？", [
+        ("same", f"是同一顆：就是「{d['nickname']}」→ 更新它的登記"),
+        ("new", "不是，這是另一顆硬碟 → 登記成新碟"),
+    ], back_label="返回")
+    if c == "new":
+        return "new"
+    if c == "same":
         # 要用 rebind() 不是 touch_seen()。touch_seen 只更新容量／標籤，
         # 不動 volume_guid——所以「確認過」的碟下一次還是會被
         # identity_conflict() 擋成「身分不符」，使用者會覺得按了沒用。
         if disks.rebind(d["disk_id"], v):
-            ui.ok("已更新（含磁碟區 GUID 與實體碟序號）。")
+            ui.ok("已更新這顆碟的識別資料。")
         else:
-            ui.warn("已更新，但這次讀不到磁碟區 GUID 也讀不到實體碟序號。")
+            ui.warn("已更新，但這次讀不到磁碟區 GUID 也讀不到分割表。")
             ui.info("這顆碟之後只能靠卷序號認，而卷序號擋不住克隆碟。")
             ui.info("下次插上時如果讀到了會自動補回來。")
         st = disks.disk_stats(d["disk_id"])
@@ -1067,6 +1054,16 @@ def _resolve_one_suspect(d, v: Volume, why: str):
         return True
     ui.info("保持原狀。這顆碟不會被當成已登記，掃描選單裡會顯示離線。")
     return False
+
+
+def _compare_table(d, v: Volume) -> None:
+    """登記的和現在讀到的逐項對照。只列事實，不給建議。"""
+    res = disks.judge_volume(v)
+    rows = next((c["rows"] for c in res["candidates"] if c["disk_id"] == d["disk_id"]), [])
+    if rows:
+        ui.table(["項目", "登記的", "現在讀到的", "結果"],
+                 [[r["label"], ui.clip(str(r["registered"] or "讀不到"), 24),
+                   ui.clip(str(r["actual"] or "讀不到"), 24), r["result"]] for r in rows])
 
 
 def _rebind() -> None:
@@ -1097,28 +1094,28 @@ def _rebind() -> None:
     if d["filesystem"] and v.filesystem and d["filesystem"] != v.filesystem:
         ui.warn(f"檔案系統從 {d['filesystem']} 變成 {v.filesystem}"
                 "（表示這顆碟被重新格式化過，舊編目已經不對應實體內容）。")
-    # ★ 實體碟序號對不上 = 很可能是**另一顆**實體硬碟。
+    # ★ 分割表識別碼對不上 = 很可能是**另一顆**實體硬碟。
     #
-    # 格式化會改卷序號與 GUID，但**不會**改實體碟序號。候選清單只比容量，
+    # 格式化會改卷序號與 GUID，但**不會**改分割表識別碼。候選清單只比容量，
     # 兩顆同容量的碟（買一對同款很常見）一定都會列出來——選錯的話，
     # 下一次掃描會把另一顆碟的檔案寫進這一筆登記，原本那顆的整份編目
-    # 被標成消失。唯一合理的例外是把碟換了外接盒（有些盒子回報的是自己的序號）。
-    old_ds = str(d["disk_serial"] or "").strip()
-    new_ds = str(v.extra.get("disk_serial") or "").strip()
-    if old_ds and new_ds and old_ds != new_ds:
-        ui.warn(f"實體碟序號不一樣：登記的是 {old_ds}，這顆是 {new_ds}。")
-        ui.warn("格式化不會改實體碟序號——這很可能是**另一顆碟**。")
-        ui.info("只有一種情況是正常的：你把這顆碟換到另一個外接盒裡。")
-        if not ui.ask_yes_no("你確定是同一顆碟、只是換了外接盒嗎？", default=False):
+    # 被標成消失。唯一合理的例外是整顆重新分割過。
+    # 轉接器回報的序號不拿來比：換轉接器就會變，換硬碟反而不變。
+    old_id, new_id = d["table_id"] or "", disks.observed(v)["table_id"]
+    if old_id and new_id and old_id != new_id:
+        ui.warn(f"分割表識別碼不一樣：登記的是 {old_id}，這顆是 {new_id}。")
+        ui.warn("格式化不會改分割表——這很可能是**另一顆碟**。")
+        ui.info("只有一種情況是正常的：這顆碟整顆重新分割過。")
+        if not ui.ask_yes_no("你確定是同一顆碟、只是重新分割過嗎？", default=False):
             ui.info("好，不綁定。如果它是另一顆碟，請用「偵測並登記」當新碟登記。")
             ui.pause()
             return
     if not ui.ask_yes_no("確定？", default=False):
         return
     if disks.rebind(d["disk_id"], v):
-        ui.ok("已重新綁定（含磁碟區 GUID 與實體碟序號）。")
+        ui.ok("已重新綁定，識別資料也更新了。")
     else:
-        ui.warn("已重新綁定，但這次讀不到磁碟區 GUID 也讀不到實體碟序號。")
+        ui.warn("已重新綁定，但這次讀不到磁碟區 GUID 也讀不到分割表。")
         ui.info("這顆碟之後只能靠卷序號認，擋不住克隆碟。下次插上時會自動補回來。")
     st = disks.disk_stats(d["disk_id"])
     if st["files"]:
@@ -1238,16 +1235,7 @@ def _scan_one(d, v: Volume) -> None:
         ["探測失敗", f"{st['failed']:,}"],
     ])
 
-    try:
-        if not _auto_health_check(d, v):
-            ui.pause()
-            return
-    except KeyboardInterrupt:
-        # tools.run 的 except Exception 攔不到 KeyboardInterrupt（它是 BaseException），
-        # 不接住的話這裡按 Ctrl+C 會一路傳到 main 把整個程式關掉，
-        # 跟畫面上寫的「隨時可以中斷」直接矛盾。
-        ui.info("")
-        ui.warn("已跳過健康檢查，繼續掃描設定。")
+    _health_reminder(d)
 
     missing = [k for k in ("ffprobe", "exiftool", "sevenzip") if not tools.have(k)]
     if missing:
@@ -1363,60 +1351,25 @@ def _print_scan_result(res: dict, elapsed: float) -> None:
     ui.info(f"耗時 {ui.fmt_duration(elapsed)}")
 
 
-def _auto_health_check(d, v: Volume, ask_on_danger: bool = True) -> bool:
-    """掃描前順手讀一次 SMART。碟反正已經插著，這幾秒不用多插拔一次。
-
-    回傳 False 代表使用者看到危險判定後選擇不掃。
-    `ask_on_danger=False`（首頁一鍵用）：危險判定只提醒、不問，照掃——
-    掃描只讀不寫，不會讓碟更糟；這題以前的預設答案本來就是 Y。
-    """
-    cfg = load_settings().get("health", {})
-    if not cfg.get("auto_check_before_scan", True):
-        return True
-
-    ui.info("")
-    ui.info("先讀一下這顆碟的健康狀況（最多約一分鐘，可按 Ctrl+C 跳過）…")
+def _refresh_stale_health() -> None:
+    """升級後把以前算錯的健檢結果重算一次（只有還沒算好的碟才會查事件記錄）。"""
     try:
-        snap = health.check_disk(d["disk_id"], v.mount, quiet=True)
-    except KeyboardInterrupt:
-        raise
-    except (NameError, AttributeError, TypeError, ImportError) as e:
-        # ★ 這幾種是**程式自己的 bug**，不是「這顆碟讀不到 SMART」。
-        #   混在一起用 warn 印掉的代價很實際：v0.6 有一行漏 import，
-        #   整個健康檢查功能死了兩個版本都沒人發現——因為畫面上只寫
-        #   「健康檢查跳過」，看起來就像外接盒不傳 SMART 的正常情況。
-        #   健康判定是 (b) 那套保護的唯一輸入，壞掉一定要吵。
-        ui.error(f"健康檢查的程式本身出錯了（不是硬碟的問題）："
-                 f"{type(e).__name__}: {e}")
-        ui.error("這是 bug，請回報。健康判定會是「讀不到」，"
-                 "而「危險的碟不放不可再生資料」那套保護不會生效。")
-        ui.pause()
-        return True
+        done = health.refresh_stale()
     except Exception as e:
-        ui.warn(f"健康檢查跳過（{e}）")
-        return True
+        db.log_error(None, None, "", "health-refresh", f"{type(e).__name__}: {e}")
+        ui.warn(f"以前的健檢結果這次沒有重算成功（{e}），下次開啟再試。")
+        return
+    if done:
+        ui.info(f"已重新計算 {len(done)} 顆硬碟的健檢結果（舊的紀錄保留）。")
 
-    v_ = snap["verdict"]
-    ui.info(f"  → 判定：{hverdict.label(v_)}")
-    for r in snap["reasons"][:4]:
-        ui.info(f"     • {r}")
 
-    dl = health.delta(d["disk_id"])
-    important = {k: t for k, t in dl.items()
-                 if k in hverdict.CRITICAL_GROWTH and t[2] > 0}
-    if important:
-        ui.warn("跟上次檢查相比，這些數字變壞了：")
-        for k, (a, b, c) in important.items():
-            ui.info(f"     {hverdict.zh(k)}：{a} → {b}（+{c}）")
-
-    if v_ == "danger" and cfg.get("warn_before_scan_on_danger", True):
-        ui.info("")
-        ui.warn("這顆碟判定為危險。掃描本身只讀不寫，不會讓它更糟，")
-        ui.warn("但要提醒你：不要把「不可再生」的資料規劃到這顆碟上。")
-        if ask_on_danger and not ui.ask_yes_no(
-                "還是要繼續掃描嗎？（建議繼續，先把目錄建起來）", default=True):
-            return False
-    return True
+def _health_reminder(d) -> None:
+    """做過健檢而且有紀錄的，掃描畫面上寫一行小字。不問、不擋；沒健檢過就不提。"""
+    h = health.latest(d["disk_id"])
+    if h is not None:
+        line = hverdict.reminder(h["verdict"], health.parse_reasons(h))
+        if line:
+            ui.info(line)
 
 
 def _speed_test(d, v: Volume) -> None:
@@ -1519,10 +1472,6 @@ def menu_status() -> None:
 
 
 # ================================================================ 健康檢查
-_VERDICT_MARK = {"good": "良好", "watch": "注意", "danger": "危險",
-                 "unknown": "讀不到", None: "未檢查", "": "未檢查"}
-
-
 def menu_health() -> None:
     while True:
         _show_health_overview()
@@ -1532,7 +1481,7 @@ def menu_health() -> None:
             ("hist", "查看某顆碟的歷史紀錄與變化"),
             ("events", "Windows 事件記錄裡的磁碟錯誤"),
             ("readerr", "掃描時讀不出來的檔案清單"),
-            ("risk", "風險盤點：不可再生的資料有沒有放在危險的碟上"),
+            ("risk", "風險盤點：不可再生的資料有沒有放在「建議備份」的碟上"),
             ("why", "這些數字是什麼意思"),
         ])
         if c == "0":
@@ -1551,17 +1500,17 @@ def _health_risk() -> None:
     """
     from . import policy
     ui.section("風險盤點")
-    ui.info("你的設定：健康判定為「危險」的碟不是不能用，")
+    ui.info("你的設定：健檢結果是「建議備份」的碟不是不能用，")
     ui.info("          只是不放「弄丟就再也拿不到」的資料。")
     ui.info("")
 
     risks = policy.risk_summary()
     if not risks:
-        ui.ok("沒有發現「不可再生的資料放在危險碟上」的情況。")
+        ui.ok("沒有發現「不可再生的資料放在建議備份的碟上」的情況。")
     else:
         nf = sum(r["files"] for r in risks)
         nb = sum(r["bytes"] for r in risks)
-        ui.error(f"有 {nf:,} 個檔案（{ui.fmt_size(nb)}）在危險的碟上，"
+        ui.error(f"有 {nf:,} 個檔案（{ui.fmt_size(nb)}）在「建議備份」的碟上，"
                  "而且沒有被判定為「可再取得」。")
         ui.table(["硬碟", "健康", "不可再生", "大小", "已判定", "未判定"],
                  [[f'[{r["disk_id"]}] {r["nickname"]}',
@@ -1621,6 +1570,7 @@ def _health_precheck(interactive: bool = True) -> bool:
 
 
 def _show_health_overview() -> None:
+    _refresh_stale_health()
     rows = disks.list_disks(active_only=False)
     if not rows:
         ui.section("硬碟健康")
@@ -1634,7 +1584,7 @@ def _show_health_overview() -> None:
     table_rows = []
     for d in rows:
         h = health.latest(d["disk_id"])
-        mark = _VERDICT_MARK.get(d["health_verdict"], d["health_verdict"] or "未檢查")
+        mark = hverdict.label(d["health_verdict"])
         did_ = d["disk_id"]
         table_rows.append([
             did_, d["nickname"],
@@ -1666,6 +1616,10 @@ def _health_check_all() -> None:
         try:
             snap = health.check_disk(d["disk_id"], v.mount)
             _print_health(d, snap)
+        except KeyboardInterrupt:
+            # 不接住的話 Ctrl+C 會一路傳到 main，把整個程式關掉
+            ui.warn("已停止健檢。")
+            break
         except (NameError, AttributeError, TypeError, ImportError) as e:
             ui.error(f"健康檢查的程式本身出錯了（不是硬碟的問題）："
                      f"{type(e).__name__}: {e}　← 這是 bug，請回報")
@@ -1689,6 +1643,8 @@ def _health_check_one() -> None:
     try:
         snap = health.check_disk(d["disk_id"], mount)
         _print_health(d, snap)
+    except KeyboardInterrupt:
+        ui.warn("已停止健檢。")
     except (NameError, AttributeError, TypeError, ImportError) as e:
         ui.error(f"健康檢查的程式本身出錯了（不是硬碟的問題）："
                  f"{type(e).__name__}: {e}　← 這是 bug，請回報")
@@ -1752,7 +1708,7 @@ def _health_history() -> None:
     ui.table(["時間", "判定", "來源", "通電時數", "通電次數", "重配", "待處理",
               "CRC", "溫度", "事件", "讀取失敗"],
              [[(r["checked_at"] or "")[:16].replace("T", " "),
-               hverdict.label(r["verdict"]), r["source"],
+               hverdict.label(r["verdict"]) + ("（已重算）" if r["superseded_at"] else ""), r["source"],
                r["power_on_hours"] if r["power_on_hours"] is not None else "-",
                r["power_cycles"] if r["power_cycles"] is not None else "-",
                r["reallocated"] if r["reallocated"] is not None else "-",
@@ -1763,7 +1719,8 @@ def _health_history() -> None:
                r["scan_read_errors"] if r["scan_read_errors"] is not None else "-",
                ] for r in rows])
     ui.section("最近一次的判定理由")
-    for r in health.parse_reasons(rows[0]):
+    current = next((r for r in rows if not r["superseded_at"]), rows[0])
+    for r in health.parse_reasons(current):
         ui.info("• " + r)
     ui.pause()
 

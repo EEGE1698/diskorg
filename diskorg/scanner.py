@@ -430,14 +430,17 @@ def _make_guard(disk_id: int, mount: str):
         # 卷序號所以放行 → 這裡又把登記的 GUID 改成克隆碟的 →
         # 檔案寫進錯的 disk_id，連身分都被改掉，原碟之後永遠對不上。
         # 覆寫只在「本來就空的」時候才做，那是純粹的補登記。
-        for fld, exp_val, act_val in (
-                ("volume_guid", expect.volume_guid, actual.volume_guid),
-                ("disk_serial", expect.disk_serial, actual.disk_serial)):
-            if exp_val and act_val and identity.differs(fld, exp_val, act_val):
-                raise DiskIdentityChanged(
-                    f"這顆碟的{identity.FIELD_NAMES[fld]}跟登記的不一樣："
-                    f"登記是 {exp_val}，現在讀到 {act_val}。"
-                    f"可能是克隆碟或序號碰撞，已停止以免寫進錯的編目。")
+        # 轉接器回報的序號（disk_serial）不比：換一個轉接器它就會變，
+        # 而同一個轉接器後面換了硬碟它又不變。改比分割表識別碼。
+        exp_val, act_val = expect.volume_guid, actual.volume_guid
+        if exp_val and act_val and identity.differs("volume_guid", exp_val, act_val):
+            raise DiskIdentityChanged(
+                f"這顆碟的磁碟區 GUID 跟登記的不一樣："
+                f"登記是 {exp_val}，現在讀到 {act_val}。"
+                f"可能是克隆碟或序號碰撞，已停止以免寫進錯的編目。")
+        why = disks.table_mismatch(d, mount)
+        if why:
+            raise DiskIdentityChanged(why + "已停止以免寫進錯的編目。")
 
         # ★ 不從登記表把「實際讀不到的識別欄位」補回基準指紋。
         #

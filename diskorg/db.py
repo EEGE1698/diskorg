@@ -13,7 +13,7 @@ from typing import Any, Iterable
 
 from .config import DB_PATH, ensure_dirs
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 SCHEMA_SQL = """
 -- 硬碟登記 -----------------------------------------------------------
@@ -31,12 +31,16 @@ CREATE TABLE IF NOT EXISTS disk (
     media_type          TEXT DEFAULT 'unknown', -- SMR / CMR / SSD / unknown
     form_factor         TEXT,                   -- 2.5吋 / 3.5吋 / 內建 ...
     volume_guid         TEXT,                   -- \\?\\Volume{...}\\ ，比卷序號可靠
-    disk_serial         TEXT,                   -- 實體碟序號（Get-Disk 給的，USB 盒可能沒有）
+    disk_serial         TEXT,                   -- Get-Disk 給的序號。USB 轉接器回報的是自己的，只記錄、不拿來認碟
+    table_id            TEXT,                   -- 分割表識別碼（v10），見 identity_v2
+    disk_bytes          INTEGER,                -- 整顆硬碟的精確容量，跟 table_id 一起看
+    partition_offset    INTEGER,                -- 磁碟區在硬碟上的起點：同一顆硬碟的兩個分割區靠它分開
     walk_status         TEXT DEFAULT 'never',   -- 最後一次走訪的結果，見 scanner.STATES
     smart_serial        TEXT,                   -- smartctl 讀到的碟序號，健康檢查靠它認碟
     smart_type          TEXT,                   -- 有效的 smartctl -d 型別（USB 橋接用）
     health_verdict      TEXT,                   -- good / watch / danger / unknown
     health_checked_at   TEXT,
+    health_stale        INTEGER DEFAULT 0,      -- 1 = 判定用過舊的錯誤歸屬，等分割表識別碼讀到後重算
     notes               TEXT,
     registered_at       TEXT,
     last_seen_at        TEXT,
@@ -491,7 +495,8 @@ CREATE TABLE IF NOT EXISTS disk_health (
 
     verdict            TEXT,     -- good / watch / danger / unknown
     reasons            TEXT,     -- JSON 陣列，人看的理由
-    raw_json           TEXT
+    raw_json           TEXT,
+    superseded_at      TEXT      -- 有值 = 這筆已被重新計算的結果取代（保留，但不再採用）
 );
 CREATE INDEX IF NOT EXISTS ix_health_disk ON disk_health(disk_id, checked_at);
 CREATE INDEX IF NOT EXISTS ix_run_status  ON scan_run(status);
@@ -510,6 +515,42 @@ CREATE TABLE IF NOT EXISTS disk_event (
     UNIQUE(time_created, event_id, provider, disk_number)
 );
 CREATE INDEX IF NOT EXISTS ix_devent_disk ON disk_event(disk_id, time_created);
+
+-- 每次認碟讀到的身分資料，一次一列（v10） ------------------------------
+-- 讀不到的欄位一律留空，不拿上一次的值填：填了就分不出「這次讀到」和「以前讀過」。
+CREATE TABLE IF NOT EXISTS disk_identity_observation (
+    observation_id   INTEGER PRIMARY KEY,
+    disk_id          INTEGER,    -- 新的或無法確定時為 NULL
+    status           TEXT,       -- known / new / uncertain
+    observed_at      TEXT NOT NULL,
+    partition_style  TEXT,       -- MBR / GPT / RAW
+    table_id         TEXT,       -- 分割表識別碼："GPT:<guid>" 或 "MBR:<簽章>"
+    disk_bytes       INTEGER,    -- 整顆硬碟的精確容量
+    partition_layout TEXT,       -- 這個磁碟區在硬碟上的位置與大小（JSON）
+    volume_guid      TEXT,
+    volume_serial    TEXT,
+    volume_bytes     INTEGER,
+    filesystem       TEXT,
+    label            TEXT,
+    cluster_bytes    INTEGER,
+    drive_serial     TEXT,       -- smartctl 讀到的硬碟本身序號
+    adapter_serial   TEXT,       -- 轉接器回報的；換哪顆硬碟都一樣，只記錄不判定
+    adapter_model    TEXT,
+    adapter_bus      TEXT,
+    physical_disk    TEXT        -- 當時是 Windows 的第幾號實體硬碟
+);
+CREATE INDEX IF NOT EXISTS ix_identity_disk ON disk_identity_observation(disk_id, observed_at);
+
+-- 磁碟錯誤「當時接著的是哪一顆」的歸屬結果（v10） ----------------------
+-- disk_event 的舊列不動；以前只看 Harddisk 編號，歸錯的由這張表更正。
+CREATE TABLE IF NOT EXISTS disk_event_attribution (
+    attribution_id INTEGER PRIMARY KEY,
+    event_pk       INTEGER NOT NULL UNIQUE,
+    disk_id        INTEGER,
+    status         TEXT NOT NULL,    -- disk / unknown
+    detail         TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_evattr_disk ON disk_event_attribution(disk_id);
 
 -- 雜項 ---------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS meta (
@@ -718,6 +759,15 @@ _V7_COLUMNS = [
     ("scan_run", "skipped_other", "INTEGER DEFAULT 0"),
     ("scan_run", "skip_accounted", "INTEGER DEFAULT 0"),
     ("scan_error", "cause", "TEXT"),
+]
+
+# v9 -> v10：用分割表認碟、磁碟錯誤重新歸屬
+_V10_COLUMNS = [
+    ("disk", "table_id", "TEXT"),
+    ("disk", "disk_bytes", "INTEGER"),
+    ("disk", "partition_offset", "INTEGER"),
+    ("disk", "health_stale", "INTEGER DEFAULT 0"),
+    ("disk_health", "superseded_at", "TEXT"),
 ]
 
 # v4 -> v5：路徑大小寫、雜湊語意、硬連結
@@ -1005,6 +1055,15 @@ def _migrate(conn: sqlite3.Connection, from_version: int) -> None:
                      " AND nlink=1")
         # path_key 改用逐字元摺疊（straße 與 strasse 不再是同一個鍵）
         _rekey_simple_fold(conn)
+    if from_version < 10:
+        for table, name, coltype in _V10_COLUMNS:
+            _add_column_if_missing(conn, table, name, coltype)
+        # 以前的錯誤歸屬只看 Harddisk 編號，外接碟幾乎都是 1 號，
+        # 所以「有事件錯誤」的健康紀錄可能是別顆碟的。先標成要重算；
+        # 重算在 health.refresh_stale()（要查事件記錄，不適合放在升級裡）。
+        conn.execute("UPDATE disk SET health_stale=1 WHERE disk_id IN"
+                     " (SELECT disk_id FROM disk_health"
+                     "  WHERE COALESCE(win_event_errors,0)>0)")
 
 
 def _pathkey(rel) -> str:

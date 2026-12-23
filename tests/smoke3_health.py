@@ -391,9 +391,9 @@ if ran is True:
 print("\nH2. 設定檔的 event_days 要真的傳到 winevent.collect()")
 seen = {}
 _real_collect = health.winevent.collect
-health.winevent.collect = lambda **kw: (seen.update(kw) or
-                                        {"count": 0, "events": [],
-                                         "attributable": True})
+health.winevent.collect = lambda *a, **kw: (
+    seen.update(kw) or {"count": 0, "events": [], "attributable": True,
+                        "total_system_events": 0, "query_ok": False})
 try:
     s_ = config.load_settings()
     s_["health"]["event_days"] = 47

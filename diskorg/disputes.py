@@ -102,7 +102,7 @@ FLAG_LABELS = {
     "sampled": "大檔只比對了頭中尾，還不確定",
     "in_project": "在專案資料夾裡",
     "untrusted_disk": "有一份在還沒完整掃描的碟上",
-    "danger_disk": "有一份在健康判定「危險」的碟上",
+    "danger_disk": "有一份在健檢結果「建議備份」的碟上",
     "archive_truncated": "壓縮檔目錄表只讀到一部分",
     "unknown_content": "消失前沒有雜湊，無法確認別處有沒有",
     "not_seen_last_walk": "有一份在最近一次走訪沒檢查到的地方",
