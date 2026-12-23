@@ -187,6 +187,28 @@ PLUGGED[:] = [vol("M2:", "V2", "{G2}", 102, "乙")]
 disks.match_online()
 ck("★ GUID 相符：補上", disks.get_disk(2)["table_id"] == "MBR:00000066")
 
+ck.section("G2) 整顆複製出來、兩顆都登記過：分不出錯誤是哪一顆的，就不算在任何一顆頭上")
+c1 = disks.register(vol("C1:", "VC", "{C1}", 101), "原碟")
+db.execute("UPDATE disk SET table_id=NULL WHERE disk_id=1")      # 甲的簽章也是 101，先拿開
+n1 = health.check_disk(c1, "C1:", quiet=True)["win_event_errors"]
+c2 = disks.register(vol("C2:", "VC", "{C2}", 101), "複製碟")
+snaps = [health.check_disk(i, m, quiet=True) for i, m in ((c1, "C1:"), (c2, "C2:"))]
+ck("★ 只有一顆時算得到 2 筆；出現分不開的第二顆之後，兩顆都說沒有結論",
+   n1 == 2 and [x["win_event_errors"] for x in snaps] == [None, None]
+   and not winevent.recent_for_disk(c1) and not winevent.recent_for_disk(c2), str((n1, snaps)))
+c3 = vol("C3:", "VP", "{C3}", 102, partition_offset=9 * 10 ** 9)
+disks.register(c3, "乙的第二個分割區")
+ck("  同一顆硬碟的兩個分割區不算複製碟，照樣查得到",
+   health.check_disk(2, "M2:", quiet=True)["win_event_errors"] == 0)
+
+ck.section("G3) 開掃前的最後一關：分割表或整顆容量不同就停")
+PLUGGED[:] = [vol("M2:", "V2", "{G2}", 102, "乙")]
+ck("  一樣：放行", disks.table_mismatch(disks.get_disk(2), "M2:") is None)
+PLUGGED[:] = [vol("M2:", "V2", "{G2}", 103, "乙")]
+ck("★ 分割表不同：停", "分割表" in (disks.table_mismatch(disks.get_disk(2), "M2:") or ""))
+PLUGGED[:] = [vol("M2:", "V2", "{G2}", 102, "乙", disk_size=SIZE * 2)]
+ck("★ 整顆容量不同：停", "容量" in (disks.table_mismatch(disks.get_disk(2), "M2:") or ""))
+
 ck.section("H) 換轉接器、封存、網路磁碟機")
 PLUGGED[:] = [vol("M2:", "V2", "{G2}", 102, "乙", disk_serial="BRIDGE-9")]
 ck("★ 同一顆換了轉接器照樣認得", [d["disk_id"] for d, _v in disks.match_online()[0]] == [2])
@@ -199,6 +221,13 @@ nid = disks.register(net, "網路碟")
 PLUGGED[:] = [net]
 ck("★ 永遠讀不到 GUID 和分割表的磁碟區，跟以前一樣用卷序號認",
    [d["disk_id"] for d, _v in disks.match_online()[0]] == [nid])
+
+bare = {"partition_style": None, "disk_size": None, "partition_offset": None}
+hid = disks.register(vol("P:", "PS", "", None, "實體", **bare), "讀不到識別的硬碟")
+PLUGGED[:] = [vol("P:", "PS", "", None, "實體", **bare)]
+known, unknown, suspect = disks.match_online()
+ck("★ 知道是實體硬碟、卻只剩卷序號相同：不自動放行，要問使用者",
+   not known and not unknown and suspect[0][0]["disk_id"] == hid)
 
 db.close()
 sys.exit(ck.finish())

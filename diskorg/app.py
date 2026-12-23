@@ -574,7 +574,7 @@ def _quick_register(v: Volume):
     ui.info("池、碟片型式、備註要改：更多功能 → 1) 硬碟管理 → 編輯硬碟資料。")
     if not (d["volume_guid"] or "") and not (d["table_id"] or ""):
         ui.warn("這次讀不到磁碟區 GUID，也讀不到分割表。")
-        ui.info("這顆碟之後只能靠卷序號認，而卷序號擋不住克隆碟；下次插上讀得到會自動補上。")
+        ui.info("這顆碟之後只能靠卷序號認，而卷序號擋不住克隆碟；下次插上讀得到時會再問你一次。")
     return d
 
 
@@ -846,7 +846,7 @@ def _register_one(v: Volume) -> None:
             and not (d_new["table_id"] or ""):
         ui.warn("這次讀不到磁碟區 GUID，也讀不到分割表。")
         ui.info("這顆碟之後只能靠卷序號認，而卷序號擋不住克隆碟。")
-        ui.info("下次插上時如果讀到了會自動補上。")
+        ui.info("下次插上時如果讀到了，會再問你一次是不是同一顆。")
 
 
 def _confirm_media_pool(pool: str) -> str:
@@ -1045,7 +1045,7 @@ def _resolve_one_suspect(d, v: Volume, why: str):
         else:
             ui.warn("已更新，但這次讀不到磁碟區 GUID 也讀不到分割表。")
             ui.info("這顆碟之後只能靠卷序號認，而卷序號擋不住克隆碟。")
-            ui.info("下次插上時如果讀到了會自動補回來。")
+            ui.info("下次插上時如果讀到了，會再問你一次是不是同一顆。")
         st = disks.disk_stats(d["disk_id"])
         if st["files"]:
             ui.warn(f"這顆碟還有 {st['files']:,} 筆舊編目。")
@@ -1116,7 +1116,7 @@ def _rebind() -> None:
         ui.ok("已重新綁定，識別資料也更新了。")
     else:
         ui.warn("已重新綁定，但這次讀不到磁碟區 GUID 也讀不到分割表。")
-        ui.info("這顆碟之後只能靠卷序號認，擋不住克隆碟。下次插上時會自動補回來。")
+        ui.info("這顆碟之後只能靠卷序號認，擋不住克隆碟。下次插上時會再問你一次。")
     st = disks.disk_stats(d["disk_id"])
     if st["files"]:
         ui.info(f"這顆碟還掛著 {st['files']:,} 筆舊的檔案清單。")

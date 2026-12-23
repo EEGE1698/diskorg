@@ -112,11 +112,13 @@ def judge_volume(vol: Volume, seen: dict | None = None) -> dict:
     # 拿來比的話原碟會永遠「像兩顆」。
     rows = [d for d in list_disks(active_only=False) if d["scan_state"] != "archived"]
     res = identity_v2.judge(seen, [_registered(d) for d in rows])
-    if res["status"] == "uncertain" and not any(seen[k] for k in _STRONG):
+    if res["status"] == "uncertain" and not any(seen[k] for k in _STRONG) \
+            and seen["physical_disk"] is None:
         # 網路磁碟機這類磁碟區，兩邊都永遠讀不到任何強依據。照「只有卷序號＝無法確定」
         # 處理的話，使用者確認過之後下一次還是無法確定，永遠掃不了。
         # 只在登記與現在**都沒有**強依據時沿用以前的做法：卷序號相同就算，
-        # 容量和標籤仍由 serial_conflict() 把關。
+        # 容量和標籤仍由 serial_conflict() 把關。知道是第幾號實體硬碟的不適用：
+        # 那種本來就該讀得到，這次讀不到要問使用者。
         weak = [d for d in rows if vol.serial and d["volume_serial"] == vol.serial]
         if len(weak) == 1 and not any(_registered(weak[0])[k] for k in _STRONG):
             return {**res, "status": "known", "disk_id": weak[0]["disk_id"]}
@@ -218,7 +220,7 @@ def rebind(disk_id: int, vol: Volume) -> bool:
     ★ 所有識別欄位要一起換，而且用**同一套語意**：讀得到就寫、讀不到就清。
       只換其中幾欄的話，留著的舊值下一次會跟新的矛盾，這顆碟就永遠掃不了，
       而且使用者不知道為什麼（v0.7.1 修過 GUID 那一欄）。清空只是少一道比對，
-      之後讀得到時 _backfill_identity() 會補回來。
+      之後讀得到時會問使用者一次是不是同一顆，確認後補上。
 
     這裡覆寫身分是安全的，因為**這是使用者明確同意的動作**，
     跟 _make_guard() 裡「掃描途中偷偷蓋掉」完全是兩回事：
@@ -357,14 +359,18 @@ def identity_conflict(d: sqlite3.Row, vol: Volume, seen: dict | None = None) -> 
 
 
 def table_mismatch(d: sqlite3.Row, mount: str) -> str | None:
-    """這個掛載點現在的分割表跟登記的不同 → 回傳說明。任一邊讀不到就回 None。"""
+    """這個掛載點現在的分割表或整顆容量跟登記的不同 → 回傳說明。讀不到的不比。"""
     target = os.path.normcase(os.path.normpath(str(mount)))
     for v in list_volumes():
         if os.path.normcase(os.path.normpath(v.mount)) != target:
             continue
-        now, old = observed(v)["table_id"], d["table_id"] or ""
+        seen = observed(v)
+        now, old = seen["table_id"], d["table_id"] or ""
         if old and now and old != now:
             return f"硬碟的分割表跟登記的不一樣（登記 {old}，現在 {now}）。"
+        if d["disk_bytes"] and seen["disk_bytes"] and d["disk_bytes"] != seen["disk_bytes"]:
+            return (f"整顆硬碟的容量跟登記的不一樣（登記 {d['disk_bytes']:,}，"
+                    f"現在 {seen['disk_bytes']:,} 位元組）。")
     return None
 
 

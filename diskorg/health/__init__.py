@@ -87,11 +87,21 @@ def _event_key(d, mount: str | None, drive_serial: str | None = None) -> tuple[s
             seen["drive_serial"] = drive_serial
             identity_v2.record(d["disk_id"], "known", seen)
     if d["table_id"]:
-        return d["table_id"], d["disk_bytes"]
+        return _known_key(d)
     if seen and seen["table_id"] and seen["volume_guid"] \
             and seen["volume_guid"] == d["volume_guid"]:
         return seen["table_id"], seen["disk_bytes"]
     return "", None
+
+
+def _known_key(d) -> tuple[str, int | None]:
+    """登記的識別。整顆複製出來、兩顆都登記過的碟識別完全相同，接碟紀錄分不出
+    是哪一顆，所以當成沒有（同一顆硬碟的不同分割區不算：錯誤本來就是同一顆的）。
+    """
+    twins = db.scalar("SELECT COUNT(*) FROM disk WHERE table_id=? AND disk_bytes IS ?"
+                      " AND partition_offset IS ? AND disk_id<>?",
+                      (d["table_id"], d["disk_bytes"], d["partition_offset"], d["disk_id"]))
+    return ("", None) if twins or not d["table_id"] else (d["table_id"], d["disk_bytes"])
 
 
 def _add_events(snap: dict, table_id: str, disk_bytes: int | None) -> None:
@@ -99,9 +109,9 @@ def _add_events(snap: dict, table_id: str, disk_bytes: int | None) -> None:
     ev = winevent.collect(table_id, disk_bytes, disk_id=snap["disk_id"],
                           days=int(load_settings()["health"].get("event_days", 180)))
     if ev["query_ok"]:
-        winevent.rebuild_attribution([(x["disk_id"], x["table_id"], x["disk_bytes"])
+        winevent.rebuild_attribution([(x["disk_id"], *_known_key(x))
                                       for x in disks.list_disks(active_only=False)
-                                      if x["table_id"]])
+                                      if _known_key(x)[0]])
     snap["win_event_errors"] = ev["count"] if ev["attributable"] else None
     snap["_events"] = ev["events"]
     snap["_events_attributable"] = ev["attributable"]
@@ -124,13 +134,14 @@ def refresh_stale() -> list[int]:
         if src is None:
             disks.update_disk(did, health_stale=0)
             continue
-        if not d["table_id"] and src["superseded_at"] is None \
+        table_id, disk_bytes = _known_key(d)
+        if not table_id and src["superseded_at"] is None \
                 and not src["win_event_errors"]:
             continue        # 已經先算過一次了，還在等識別碼
         snap = {k: src[k] for k in _COLUMNS if k in src.keys()}
         snap["_read_errors_lifetime"] = scan_read_errors_lifetime(did)
-        _add_events(snap, d["table_id"] or "", d["disk_bytes"])
-        if d["table_id"] and not snap["_events_attributable"]:
+        _add_events(snap, table_id, disk_bytes)
+        if table_id and not snap["_events_attributable"]:
             continue        # 這次查不到事件記錄：不要用「不知道」蓋掉現在的判定
         snap["verdict"], snap["reasons"] = verdict.judge(snap, None, d)
         with db.transaction():
@@ -140,7 +151,7 @@ def refresh_stale() -> list[int]:
                        (db.now_iso(), did, src["health_id"]))
             _insert(snap)
             disks.update_disk(did, health_verdict=snap["verdict"],
-                              health_stale=0 if d["table_id"] else 1)
+                              health_stale=0 if table_id else 1)
         done.append(did)
     return done
 
