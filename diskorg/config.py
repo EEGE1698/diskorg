@@ -122,12 +122,8 @@ DEFAULTS: dict = {
         "smartctl": "",
     },
     "health": {
-        # 掃描前自動讀一次 SMART（幾秒鐘，碟反正已經插著）
-        "auto_check_before_scan": True,
         # Windows 事件記錄往回看幾天
         "event_days": 180,
-        # 判定為「危險」時，掃描前先問一次要不要繼續
-        "warn_before_scan_on_danger": True,
     },
     # 編目自己的備份（規格 v3 §16）
     "backup": {
@@ -190,9 +186,7 @@ _SPEC = {
     ("policy", "keyword_tier_min_gib"): ((int, float), 0, None),
     ("policy", "keyword_tier_max_gib"): ((int, float), 0, None),
     ("policy", "max_depth"): (int, 1, 10),
-    ("health", "auto_check_before_scan"): (bool, None, None),
     ("health", "event_days"): (int, 1, 3650),
-    ("health", "warn_before_scan_on_danger"): (bool, None, None),
     ("backup", "before_scan"): (bool, None, None),
     ("backup", "after_each_disk"): (bool, None, None),
     ("backup", "keep_recent"): (int, 1, 200),
@@ -201,6 +195,10 @@ _SPEC = {
 }
 
 _ALGOS = ("blake2b", "sha256", "md5")
+
+# 已經拿掉的開關。舊版存檔時會把它們寫進設定檔，每次開程式都報「不認得」只會嚇人。
+_RETIRED = {("health", "auto_check_before_scan"),
+            ("health", "warn_before_scan_on_danger")}
 
 # 舊鍵名 -> 新鍵名。舊設定檔照樣能用，不會噴一堆「不認得的欄位」。
 _RENAMES = {
@@ -289,6 +287,8 @@ def validate_settings(cfg: dict) -> tuple[dict, list[str]]:
         if not isinstance(body, dict) or section == "tools":
             continue
         for key in body:
+            if (section, key) in _RETIRED:
+                continue
             if (section, key) not in known:
                 problems.append(f"設定裡有不認得的欄位 {section}.{key}，已忽略")
 

@@ -55,6 +55,11 @@ ORDER = [
     ("smoke20_onebutton.py", "首頁選碟一鍵：新碟只問名字、認得的補測、換碟不誤掃"),
     ("smoke21_eject.py", "掃完詢問安全退出：只問外接碟、預設否、碟出事不碰"),
     ("smoke22_dock.py", "外接盒序號相同的多顆碟：能登記新碟、不弄混"),
+    ("smoke23_identity_v2.py", "認碟規則：分割表、強弱依據、複製碟"),
+    ("smoke24_upgrade_v10.py", "v9→v10 升級、身分紀錄、健檢結果重算、一行提醒"),
+    ("smoke25_volumes_read.py", "讀磁碟區：身分欄位、上鎖、讀不到"),
+    ("smoke26_events.py", "磁碟錯誤歸給當時接著的那一顆"),
+    ("smoke_flow.py", "同一份編目連續走完整個流程"),
 ]
 
 

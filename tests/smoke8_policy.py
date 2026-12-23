@@ -227,7 +227,7 @@ check("清單依優先序排好（良好的在前）", order == sorted(order), s
 print("\nH. 報表要把這件事講在最前面")
 html = report.build_html(str(config.EXPORT_DIR / "風險.html"))
 doc = open(html, encoding="utf-8").read()
-check("報表有風險那一節", "現在就該處理" in doc)
+check("報表有風險那一節", "建議先處理" in doc)
 check("報表講清楚未判定為什麼算進來", "未判定" in doc)
 check("報表有容量算式", "還放得下多少" in doc)
 check("報表說明 SMART 讀不到不算擋", "讀不到" in doc)

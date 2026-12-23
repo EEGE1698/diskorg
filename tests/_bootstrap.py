@@ -124,6 +124,10 @@ def isolate(tag: str):
     # PowerShell 查型號與碟序號一次要好幾秒（開發環境沒有這一步），
     # 會讓「剛改過的檔案要複驗」那幾項超過時間窗、測不到
     volumes._enrich_windows = lambda vols: None
+    # 測試不可以真的跳出系統管理員視窗。畫面上「要用系統管理員重開嗎」預設是 Y，
+    # 測試只要餵一個 Enter 就會開出真的程式（真的發生過）。要測重開的自己換掉這個函式。
+    from diskorg import winadmin
+    winadmin._shell_execute = lambda *a, **k: 0
     return config
 
 

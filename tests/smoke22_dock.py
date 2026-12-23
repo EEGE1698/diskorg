@@ -1,7 +1,7 @@
-"""v0.9.7：USB 外接盒／底座回報「盒子自己的」序號——換碟之後要能登記成新碟，而且不弄混。
+"""USB 轉接器／底座回報「自己的」序號——換了硬碟要直接認成另一顆，而且不弄混。
 
-實機上發生過：第 2 顆掃完後，同一個盒子裡換了另一顆碟，序號一模一樣，
-首頁只能「確認是同一顆」或放棄，沒辦法登記；答 Y 的話兩顆碟的編目會混在一起。
+實機上發生過：同一個轉接器輪流接好幾顆同容量的硬碟，序號一模一樣，
+全部被當成同一顆。v0.10 起轉接器的序號只記錄，改看分割表。
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import _bootstrap  # noqa: E402
 config = _bootstrap.isolate("dock")
 from diskorg import app, db, disks, health, identity, scanner, tools, volumes  # noqa: E402
 
-ck = _bootstrap.Checker("=" * 70 + "\nsmoke22：外接盒序號相同的多顆碟（v0.9.7）")
+ck = _bootstrap.Checker("=" * 70 + "\nsmoke22：轉接器序號相同的多顆碟")
 config.ensure_dirs()
 s0 = config.load_settings()
 s0["thumbs"]["enabled"] = False
@@ -37,6 +37,7 @@ def key(m):
 identity.volume_guid_for = lambda m: GUIDS.get(key(m), "")
 disks.list_volumes = lambda: list(PLUGGED)
 app.list_volumes = lambda: list(PLUGGED)
+disks.is_system_volume = lambda v: False      # 沙盒在系統碟上，不然每一顆都會被當成系統碟
 tools.have = lambda k: True
 tools.have_pillow = lambda: True
 tools.have_heif = lambda: True
@@ -46,8 +47,8 @@ health.delta = lambda disk_id: {}
 MOUNT = os.path.join(str(_bootstrap.SANDBOX), "_dock_slot")     # 同一個插槽
 
 
-def insert(serial, guid, files, label=""):
-    """把一顆碟放進盒子：同一個位置、同一個盒子序號，卷序號與 GUID 是那顆碟的。"""
+def insert(serial, guid, files, label="", table=None):
+    """把一顆碟接上：同一個位置、同一個轉接器序號，卷序號、GUID、分割表是那顆碟的。"""
     shutil.rmtree(MOUNT, ignore_errors=True)
     os.makedirs(MOUNT)
     for name in files:
@@ -57,7 +58,9 @@ def insert(serial, guid, files, label=""):
     v = volumes.Volume(mount=MOUNT, label=label, serial=serial, filesystem="NTFS",
                        capacity_bytes=5 * 10 ** 11, free_bytes=10 ** 11,
                        drive_type="fixed", bus_type="USB",
-                       extra={"disk_serial": BRIDGE})
+                       extra={"disk_serial": BRIDGE, "partition_style": "MBR",
+                              "disk_signature": str(table or int(serial[-4:])),
+                              "disk_size": 500107862016, "partition_offset": 1048576})
     PLUGGED[:] = [v]
     return v
 
@@ -102,21 +105,19 @@ did_a = disks.register(va, "甲碟", pool="main")
 run(scanner.scan, did_a, MOUNT)
 a_row = row(did_a)
 
-ck.section("A) 換上另一顆：不自動掃，但說得出可以登記")
+ck.section("A) 換上另一顆：直接是新碟，不會問是不是甲")
 vb = insert("BBBB-0002", "{GUID-B}", FILES_B, "乙")
 e = entry()
-ck("認不成已登記的碟（身分對不上）", e["kind"] == "suspect", e["kind"])
-ck("判得出是「同一個序號、不同磁碟區」", disks.same_serial_other_volume(e["disk"], e["vol"]))
-ck("首頁清單寫得出下一步", "新碟或格式化過" in app._plug_label(e, {}))
+ck("★ 轉接器序號一樣、分割表不同 → 新碟", e["kind"] == "new", e["kind"])
 
-ck.section("B) 選「先不要」／Ctrl+C：什麼都不動")
-for inputs in (["0"], []):
+ck.section("B) 取名那一步取消：什麼都不動")
+for inputs in ([],):
     _r, out, asked = run(app._quick_go, e, inputs=inputs)
     ck(f"★ {inputs or 'Ctrl+C'}：沒有新登記、甲碟的登記與編目原封不動",
        len(disks.list_disks()) == 1 and row(did_a) == a_row and names(did_a) == FILES_A)
 
-ck.section("C) 選「另一顆碟」：取名、登記、直接掃")
-_r, out, asked = run(app._quick_go, entry(), inputs=["1", "乙碟", ""])
+ck.section("C) 取名、登記、直接掃")
+_r, out, asked = run(app._quick_go, entry(), inputs=["乙碟", ""])
 d_b = disks.get_by_nickname("乙碟")
 ck("★ 乙碟登記好了", d_b is not None and len(disks.list_disks()) == 2, out[-300:])
 did_b = d_b["disk_id"]
@@ -132,33 +133,46 @@ for serial, guid, files, did, label in (("AAAA-0001", "{GUID-A}", FILES_A, did_a
        e["kind"] == "known" and e["disk"]["disk_id"] == did, e["kind"])
 insert("BBBB-0002", "", FILES_B, "乙")          # 這一次讀不到 GUID
 d, how = disks.match_volume(PLUGGED[0])
-ck("★ 讀不到 GUID 時，用卷序號在同序號的幾筆裡挑對的那一筆", d["disk_id"] == did_b, how)
+ck("★ 讀不到 GUID 時，靠分割表認出是乙", d is not None and d["disk_id"] == did_b, how)
+PLUGGED[0].extra.pop("disk_signature")          # 分割表也讀不到，只剩卷序號
+known, unknown, suspect = disks.match_online(write=False)
+ck("★ 只剩卷序號相同：無法確定，不自動採用、也不當成新碟",
+   not known and not unknown and suspect[0][0]["disk_id"] == did_b, str(suspect)[:200])
 
 ck.section("E) 第三顆照樣能登記")
 insert("CCCC-0003", "{GUID-C}", FILES_C, "丙")
-_r, out, asked = run(app._quick_go, entry(), inputs=["1", "丙碟", ""])
+_r, out, asked = run(app._quick_go, entry(), inputs=["丙碟", ""])
 d_c = disks.get_by_nickname("丙碟")
 ck("丙碟登記並掃好", d_c is not None and names(d_c["disk_id"]) == FILES_C)
 ck("甲、乙不受影響", names(did_a) == FILES_A and names(did_b) == FILES_B)
 
 ck.section("F) 其實是同一顆（格式化過）：選「就是它」才改它的登記")
 n_before = len(disks.list_disks())
-insert("DDDD-0004", "{GUID-D}", FILES_A, "甲")
+insert("DDDD-0004", "{GUID-D}", FILES_A, "甲", table=1)      # 甲的分割表，磁碟區換過
 e = entry()
+ck("★ 認得出是甲，但不會自動掃（舊清單會整份變成已消失）",
+   e["kind"] == "suspect" and e["disk"]["disk_id"] == did_a and "格式化" in e["why"], e["why"])
 target = e["disk"]["disk_id"]
-_r, out, asked = run(app._quick_go, e, inputs=["2", ""])
+_r, out, asked = run(app._quick_go, e, inputs=["1", ""])
 ck("★ 那一筆換成新的身分、沒有多出新登記",
    row(target)[:2] == ("DDDD-0004", "{GUID-D}") and len(disks.list_disks()) == n_before,
    str(row(target)))
 
-ck.section("G) 克隆碟（卷序號相同）不走這條：照舊只問是不是同一顆")
-vclone = insert("BBBB-0002", "{GUID-CLONE}", FILES_B, "乙")
+ck.section("G) 整顆複製出來的碟（分割表、卷序號都相同）")
+insert("BBBB-0002", "{GUID-CLONE}", FILES_B, "乙")
 e = entry()
-ck("★ 不提供「登記成新碟」", e["kind"] == "suspect"
-   and not disks.same_serial_other_volume(e["disk"], e["vol"]))
+ck("★ 不自動掃", e["kind"] == "suspect" and e["disk"]["disk_id"] == did_b, e["kind"])
+_r, out, asked = run(app._quick_go, e, inputs=["2", "乙的複製", ""])
+d_x = disks.get_by_nickname("乙的複製")
+ck("★ 選「另一顆」就登記成新碟並掃描", d_x is not None and names(d_x["disk_id"]) == FILES_B, out[-300:])
+for guid, did in (("{GUID-B}", did_b), ("{GUID-CLONE}", d_x["disk_id"])):
+    insert("BBBB-0002", guid, FILES_B, "乙")
+    e = entry()
+    ck(f"★ 兩顆都登記過之後，{guid} 認得出是哪一顆（不會永遠無法確定）",
+       e["kind"] == "known" and e["disk"]["disk_id"] == did, e["kind"])
 
 ck.section("H) 選單停著的時候又換了一顆：不登記")
-insert("EEEE-0005", "{GUID-E}", ["e1.txt"], "戊")
+insert("EEEE-0005", "{GUID-E}", ["e1.txt"], "乙")      # 標籤、容量像乙，其他都不同
 e = entry()
 n_before = len(disks.list_disks())
 _real_menu = app.ui.ask_menu
@@ -178,9 +192,9 @@ ck.section("I) 舊選單「偵測並登記」也走得到登記新碟")
 got = []
 _real_register = app._register_one
 app._register_one = got.append
-v = insert("GGGG-0007", "{GUID-G}", ["g1.txt"], "庚")
+v = insert("GGGG-0007", "{GUID-G}", ["g1.txt"], "乙")
 _known, _unknown, suspect = disks.match_online()
-_r, out, asked = run(app._resolve_suspects, suspect, inputs=["1", "1"])
+_r, out, asked = run(app._resolve_suspects, suspect, inputs=["1", "2"])
 app._register_one = _real_register
 ck("★ 選「另一顆碟」→ 進登記流程", got == [v], out[-200:])
 

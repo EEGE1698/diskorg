@@ -37,7 +37,7 @@ s["thumbs"]["enabled"] = False
 config.save_settings(s)
 db.connect()
 db.init_db()
-ck("schema 到 v9", db.SCHEMA_VERSION >= 9, str(db.SCHEMA_VERSION))
+ck("schema 到 v10", db.SCHEMA_VERSION >= 10, str(db.SCHEMA_VERSION))
 
 SB = _bootstrap.SANDBOX
 
@@ -615,9 +615,9 @@ db._conn = None
 db.DB_PATH = old
 config.DB_PATH = old
 try:
-    n_bk_before = len([b for b in db.list_backups() if "pre-v9" in b["name"]])
+    n_bk_before = len([b for b in db.list_backups() if "pre-v10" in b["name"]])
     conn = db.init_db()
-    ck("升級後是 v9", conn.execute("PRAGMA user_version").fetchone()[0] == 9)
+    ck("升級後是 v10", conn.execute("PRAGMA user_version").fetchone()[0] == 10)
     tabs = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
     ck("★ 爭議區的表與 file_version 都建好了",
        {"dispute", "dispute_member", "file_version"} <= tabs, str(sorted(tabs))[:200])
@@ -626,7 +626,7 @@ try:
     ck("★ Windows 那批「nlink=1 但 inode=0」改回 NULL（不知道）",
        nl.get("a.jpg") is None, str(nl))
     ck("inode 有值的不動", nl.get("b.jpg") == 1, str(nl))
-    pre = [b for b in db.list_backups() if "pre-v9" in b["name"]]
+    pre = [b for b in db.list_backups() if "pre-v10" in b["name"]]
     ck("★ 升級前先做了一份永久備份", len(pre) == n_bk_before + 1
        and pre[0]["keep"], str([b["name"] for b in pre]))
     if pre:

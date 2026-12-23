@@ -1,7 +1,8 @@
 """硬碟登記表：新增／編輯／停用，以及「現在插著的碟是哪一顆」的比對。
 
-識別靠卷序號（volume serial）。注意：格式化之後序號會變，
-所以提供「重新綁定」功能，讓格式化過的碟接回原本的登記資料。
+識別的規則集中在 identity_v2.judge()：磁碟區 GUID、分割表識別碼加精確容量、
+硬碟本身序號是強依據；轉接器回報的序號只記錄，不拿來判定。
+格式化之後磁碟區 GUID 與卷序號會變，「重新綁定」讓它接回原本的登記資料。
 
 ★ 使用者的原則：**所有內容都是移動和複製，沒有刪除鍵。**
   這個模組沒有「刪除硬碟」也沒有「清編目」——v0.9.1 以前有
@@ -16,7 +17,7 @@ from __future__ import annotations
 import os
 import sqlite3
 
-from . import db
+from . import db, identity_v2
 from .volumes import Volume, list_volumes
 
 POOLS = {
@@ -52,71 +53,85 @@ def get_by_serial(serial: str) -> sqlite3.Row | None:
     return db.q1("SELECT * FROM disk WHERE volume_serial=?", (serial,))
 
 
-def match_volume(vol: Volume) -> tuple[sqlite3.Row | None, str]:
-    """這個在線的磁碟區對應到哪一筆登記？回傳 (登記列, 依據)。
-
-    比對順序是刻意的：
-
-      1. volume_guid   —— 最可靠。不隨碟機代號變動；克隆碟被插上時
-                          Windows 會因磁碟簽章衝突重新簽章，通常得到不同 GUID。
-      2. disk_serial   —— 實體碟自己的序號。外接盒可能不傳，有就很準。
-      3. volume_serial —— 只能當備援。FAT/exFAT 的 VolumeID 是格式化當下
-                          由時間戳導出的 32 位數，**克隆碟必然相同**，
-                          同批同工具格式化的 exFAT 碟也可能撞號。
-                          規格的媒體池正好就是多顆同級距 exFAT。
-
-    舊版整套認碟只看第 3 項，撞號時兩顆碟的檔案會混進同一個 disk_id，
-    事後無從分辨。
-    """
-    guid = ""
-    try:
-        from . import identity
-        guid = identity.volume_guid_for(vol.mount)
-    except Exception:
-        pass
-    if guid:
-        d = db.q1("SELECT * FROM disk WHERE volume_guid=? AND volume_guid<>''",
-                  (guid,))
-        if d is not None:
-            return d, "guid"
-
-    ds = str(vol.extra.get("disk_serial") or "").strip()
-    if ds:
-        # 外接盒回報盒子自己的序號時，好幾筆登記會是同一個碟序號：卷序號也對得上的優先
-        d = db.q1("SELECT * FROM disk WHERE disk_serial=? AND disk_serial<>''"
-                  " ORDER BY (volume_serial=?) DESC, disk_id", (ds, vol.serial or ""))
-        if d is not None:
-            return d, "disk_serial"
-
-    if vol.serial:
-        d = db.q1("SELECT * FROM disk WHERE volume_serial=?", (vol.serial,))
-        if d is not None:
-            return d, "volume_serial"
-    return None, ""
-
-
-def same_serial_other_volume(d: sqlite3.Row, vol: Volume) -> bool:
-    """只有實體碟序號對得上，卷序號與磁碟區 GUID 兩個都不同。
-
-    程式分不出是哪一種，要使用者選：
-      * USB 外接盒／底座回報的是盒子自己的序號——放哪顆碟進去都一樣
-      * 同一顆碟被格式化過
-    克隆碟（卷序號相同）、讀不到 GUID 的，都不算：那些不能放心登記成另一顆。
-    """
+def _guid_of(vol: Volume) -> str:
     from . import identity
-    ds = str(vol.extra.get("disk_serial") or "").strip()
-    old_ds = (d["disk_serial"] or "").strip()
-    if not (ds and old_ds) or identity.differs("disk_serial", old_ds, ds):
-        return False
-    old_vs, vs = d["volume_serial"] or "", vol.serial or ""
-    if not (old_vs and vs) or old_vs == vs:
-        return False
     try:
-        guid = identity.volume_guid_for(vol.mount)
+        return identity.volume_guid_for(vol.mount) or ""
     except Exception:
-        return False
-    old_guid = d["volume_guid"] or ""
-    return bool(guid and old_guid and identity.differs("volume_guid", old_guid, guid))
+        return ""
+
+
+def observed(vol: Volume) -> dict:
+    """這一刻從磁碟區讀到的身分資料。讀不到的就是空的，不拿登記值來補。"""
+    x = vol.extra
+    table_id = identity_v2.table_id_from_getdisk(
+        x.get("partition_style"), x.get("disk_guid"), x.get("disk_signature"))
+    return {
+        "partition_style": x.get("partition_style"),
+        "table_id": table_id,
+        "disk_bytes": x.get("disk_size"),
+        "partition_offset": x.get("partition_offset"),
+        "partition_size": x.get("partition_size"),
+        "partition_guid": x.get("partition_guid"),
+        "volume_guid": _guid_of(vol),
+        "volume_serial": vol.serial,
+        "capacity_bytes": vol.capacity_bytes,
+        "filesystem": vol.filesystem,
+        "label": vol.label,
+        "cluster_bytes": x.get("cluster_bytes"),
+        "drive_serial": x.get("drive_serial"),
+        "adapter_serial": x.get("disk_serial"),
+        "adapter_model": vol.model,
+        "adapter_bus": vol.bus_type,
+        "physical_disk": x.get("disk_number"),
+    }
+
+
+def _registered(d: sqlite3.Row) -> dict:
+    return {
+        "disk_id": d["disk_id"],
+        "volume_guid": d["volume_guid"],
+        "table_id": d["table_id"],
+        "disk_bytes": d["disk_bytes"],
+        "partition_offset": d["partition_offset"],
+        "drive_serial": d["smart_serial"],
+        "volume_serial": d["volume_serial"],
+        "label": d["volume_label"],
+        "capacity_bytes": d["capacity_bytes"],
+        "adapter_serial": d["disk_serial"],
+    }
+
+
+_STRONG = ("volume_guid", "table_id", "drive_serial")
+
+
+def judge_volume(vol: Volume, seen: dict | None = None) -> dict:
+    """認碟的唯一入口：這個在線的磁碟區是哪一筆登記？（格式見 identity_v2.judge）"""
+    seen = seen or observed(vol)
+    # 封存的登記是舊清單，不對應任何實體硬碟；它留著原碟的標籤與容量，
+    # 拿來比的話原碟會永遠「像兩顆」。
+    rows = [d for d in list_disks(active_only=False) if d["scan_state"] != "archived"]
+    res = identity_v2.judge(seen, [_registered(d) for d in rows])
+    if res["status"] == "uncertain" and not any(seen[k] for k in _STRONG) \
+            and seen["physical_disk"] is None:
+        # 網路磁碟機這類磁碟區，兩邊都永遠讀不到任何強依據。照「只有卷序號＝無法確定」
+        # 處理的話，使用者確認過之後下一次還是無法確定，永遠掃不了。
+        # 只在登記與現在**都沒有**強依據時沿用以前的做法：卷序號相同就算，
+        # 容量和標籤仍由 serial_conflict() 把關。知道是第幾號實體硬碟的不適用：
+        # 那種本來就該讀得到，這次讀不到要問使用者。
+        weak = [d for d in rows if vol.serial and d["volume_serial"] == vol.serial]
+        if len(weak) == 1 and not any(_registered(weak[0])[k] for k in _STRONG):
+            return {**res, "status": "known", "disk_id": weak[0]["disk_id"]}
+    return res
+
+
+def match_volume(vol: Volume) -> tuple[sqlite3.Row | None, str]:
+    """這個在線的磁碟區**確定**是哪一筆登記？回傳 (登記列, 判定)。
+
+    無法確定時回 (None, "uncertain")：不可以當成已登記，也不可以當成新碟。
+    """
+    res = judge_volume(vol)
+    return (get_disk(res["disk_id"]) if res["disk_id"] else None), res["status"]
 
 
 # ---------------------------------------------------------------- 登記
@@ -125,27 +140,29 @@ def register(vol: Volume, nickname: str, pool: str = "unassigned",
              form_factor: str = "", notes: str = "") -> int:
     """登記一顆在線的碟。
 
-    GUID 與實體碟序號**一定要在這裡就寫進去**。舊版這兩欄是空的，
-    要等第一次掃描才補——而克隆碟／序號碰撞造成的傷害正好發生在
-    第一次掃描那一刻，補得太晚等於沒補。
+    識別資料**一定要在這裡就寫進去**。舊版要等第一次掃描才補——而複製碟／
+    序號碰撞造成的傷害正好發生在第一次掃描那一刻，補得太晚等於沒補。
     """
-    from . import identity
-    guid = identity.volume_guid_for(vol.mount)
-    disk_serial = str(vol.extra.get("disk_serial") or "")
+    seen = observed(vol)
     cur = db.execute(
         """INSERT INTO disk(nickname, volume_serial, volume_label, filesystem,
                             capacity_bytes, free_bytes, drive_type, pool,
                             is_portable, media_type, form_factor, notes,
                             volume_guid, disk_serial,
+                            table_id, disk_bytes, partition_offset, smart_serial,
                             registered_at, last_seen_at, last_mount, scan_state, active)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'never',1)""",
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'never',1)""",
         (nickname, vol.serial, vol.label, vol.filesystem,
          vol.capacity_bytes, vol.free_bytes, vol.drive_type, pool,
          1 if is_portable else 0, media_type, form_factor, notes,
-         guid, disk_serial,
+         seen["volume_guid"], str(seen["adapter_serial"] or ""),
+         seen["table_id"], seen["disk_bytes"], seen["partition_offset"],
+         seen["drive_serial"],
          db.now_iso(), db.now_iso(), vol.mount),
     )
-    return int(cur.lastrowid)
+    did = int(cur.lastrowid)
+    identity_v2.record(did, "known", seen)
+    return did
 
 
 def register_manual(nickname: str, capacity_bytes: int = 0,
@@ -171,6 +188,7 @@ def update_disk(disk_id: int, **fields) -> None:
         "scan_state", "scan_completed_at", "active",
         "smart_serial", "smart_type", "health_verdict", "health_checked_at",
         "volume_guid", "disk_serial", "walk_status",
+        "table_id", "disk_bytes", "partition_offset", "health_stale",
     }
     sets, vals = [], []
     for k, v in fields.items():
@@ -199,46 +217,33 @@ def touch_seen(disk_id: int, vol: Volume) -> None:
 def rebind(disk_id: int, vol: Volume) -> bool:
     """格式化後身分變了，把登記資料接到新身分上。
 
-    ★ 一定要連 volume_guid 一起換。格式化之後 GUID **必然**改變
-      （實體碟序號不變），舊版只改卷序號的結果是：
-      重新綁定看起來成功了 → 下次認碟時 identity_conflict() 發現
-      「登記的 GUID 跟現在讀到的不一樣」→ 掃描選單顯示「⚠身分不符」
-      → 這顆碟從此掃不了，而且使用者完全不知道為什麼。
+    ★ 所有識別欄位要一起換，而且用**同一套語意**：讀得到就寫、讀不到就清。
+      只換其中幾欄的話，留著的舊值下一次會跟新的矛盾，這顆碟就永遠掃不了，
+      而且使用者不知道為什麼（v0.7.1 修過 GUID 那一欄）。清空只是少一道比對，
+      之後讀得到時會問使用者一次是不是同一顆，確認後補上。
 
-    這裡覆寫身分是安全的，因為**這是使用者明確按 Y 同意的動作**，
+    這裡覆寫身分是安全的，因為**這是使用者明確同意的動作**，
     跟 _make_guard() 裡「掃描途中偷偷蓋掉」完全是兩回事：
-    那邊沒有人在看，是克隆碟偷天換日的入口；這邊是使用者主動宣告
-    「這顆就是原本那顆，只是被我格式化過」。
-    """
-    from . import identity
-    fields = {"volume_serial": vol.serial}
-    try:
-        guid = identity.volume_guid_for(vol.mount)
-    except Exception:
-        guid = ""
-    ds = str(vol.extra.get("disk_serial") or "").strip()
+    那邊沒有人在看，是複製碟偷天換日的入口；這邊是使用者主動宣告
+    「這顆就是原本那顆」。
 
-    # ★ 兩欄要用**同一套語意**：讀得到就寫、讀不到就清。
-    #
-    # 舊版是 guid 無條件寫（讀不到就寫空字串）、disk_serial 只在讀得到時才寫。
-    # 那個不對稱有實際後果：實體碟序號要跑 PowerShell 才拿得到，而外接碟
-    # 常常逾時（25 秒）。逾時那次 rebind 會留著**舊碟的**實體序號，
-    # 等下一次 PowerShell 成功讀到新碟真正的序號，identity_conflict() 就報
-    # 「實體碟序號不符」→ 這顆碟又變成「⚠身分不符」掃不了。
-    # 也就是 v0.7.1 修掉的那個 bug，只是換到另一欄重演一次。
-    #
-    # 「讀不到就清空」是刻意的：留著舊值一定會擋，清空只是少一道比對，
-    # 而使用者明確按 Y 說「這就是同一顆」時，少一道比對是可接受的代價。
-    # 清空之後下一次 match_online() 的 _backfill_identity() 會把讀得到的補回來。
-    fields["volume_guid"] = guid
-    fields["disk_serial"] = ds
+    回傳 False = 這次一個強依據都讀不到，之後只能靠卷序號認。
+    """
+    seen = observed(vol)
+    fields = {
+        "volume_serial": vol.serial,
+        "volume_guid": seen["volume_guid"],
+        "disk_serial": str(seen["adapter_serial"] or ""),
+        "table_id": seen["table_id"],
+        "disk_bytes": seen["disk_bytes"],
+        "partition_offset": seen["partition_offset"],
+    }
+    if seen["drive_serial"]:
+        fields["smart_serial"] = seen["drive_serial"]
     update_disk(disk_id, **fields)
     touch_seen(disk_id, vol)
-    if not guid and not ds:
-        # 兩個都讀不到 → 這顆碟之後只能靠卷序號認，而卷序號擋不住克隆碟。
-        # 不要無聲接受，讓呼叫端有機會告訴使用者。
-        return False
-    return True
+    identity_v2.record(disk_id, "known", seen)
+    return bool(seen["volume_guid"] or seen["table_id"])
 
 
 def deactivate(disk_id: int) -> None:
@@ -335,27 +340,37 @@ def _checked_id(disk_id) -> int:
 
 
 # ---------------------------------------------------------------- 在線比對
-def identity_conflict(d: sqlite3.Row, vol: Volume, how: str = "") -> str | None:
-    """比 serial_conflict 更早、更硬的一關：登記的身分欄位有沒有被打臉。
+def identity_conflict(d: sqlite3.Row, vol: Volume, seen: dict | None = None) -> str | None:
+    """認得是這一顆，但磁碟區換過了 → 回傳原因，要使用者確認才能掃。
 
-    只靠卷序號配對上的時候特別要查——克隆碟與 exFAT 撞號都長這樣：
-    卷序號一模一樣，但 GUID 或實體碟序號不同。那就不是同一顆碟。
+    硬碟是同一顆（分割表或硬碟序號相符）、磁碟區 GUID 卻不同，多半是格式化過。
+    直接掃的話，舊的檔案清單會整份被標成「已消失」；而整顆複製出來的碟
+    分割表也一樣，同樣長這樣。所以這裡不能自動放行。
     """
     from . import identity
-    try:
-        guid = identity.volume_guid_for(vol.mount)
-    except Exception:
-        guid = ""
-    old_guid = (d["volume_guid"] or "") if "volume_guid" in d.keys() else ""
-    if old_guid and guid and identity.differs("volume_guid", old_guid, guid):
-        return (f"磁碟區 GUID 不符：登記的是 {old_guid[:24]}…，"
-                f"現在這顆是 {guid[:24]}…（很可能是克隆碟或序號碰撞）")
+    guid = (seen or observed(vol))["volume_guid"]
+    old = d["volume_guid"] or ""
+    if not (old and guid and identity.differs("volume_guid", old, guid)):
+        return None
+    if vol.serial and d["volume_serial"] and vol.serial != d["volume_serial"]:
+        return "是同一顆硬碟，但裡面的磁碟區換過了（通常是格式化過）"
+    return ("磁碟區 GUID 不符：硬碟和卷序號都一樣，但磁碟區 GUID 不同"
+            "（可能在別台電腦重新接過，或這是整顆複製出來的硬碟）")
 
-    ds = str(vol.extra.get("disk_serial") or "").strip()
-    old_ds = (d["disk_serial"] or "") if "disk_serial" in d.keys() else ""
-    if old_ds and ds and identity.differs("disk_serial", old_ds, ds):
-        return (f"實體碟序號不符：登記的是 {old_ds}，現在這顆是 {ds}"
-                "（這是另一顆實體硬碟）")
+
+def table_mismatch(d: sqlite3.Row, mount: str) -> str | None:
+    """這個掛載點現在的分割表或整顆容量跟登記的不同 → 回傳說明。讀不到的不比。"""
+    target = os.path.normcase(os.path.normpath(str(mount)))
+    for v in list_volumes():
+        if os.path.normcase(os.path.normpath(v.mount)) != target:
+            continue
+        seen = observed(v)
+        now, old = seen["table_id"], d["table_id"] or ""
+        if old and now and old != now:
+            return f"硬碟的分割表跟登記的不一樣（登記 {old}，現在 {now}）。"
+        if d["disk_bytes"] and seen["disk_bytes"] and d["disk_bytes"] != seen["disk_bytes"]:
+            return (f"整顆硬碟的容量跟登記的不一樣（登記 {d['disk_bytes']:,}，"
+                    f"現在 {seen['disk_bytes']:,} 位元組）。")
     return None
 
 
@@ -398,38 +413,52 @@ def match_online(write: bool = True) -> tuple[
     unknown: list[Volume] = []
     suspect: list[tuple[sqlite3.Row, Volume, str]] = []
     for v in vols:
-        d, how = match_volume(v)
-        if d is None:
+        seen = observed(v)
+        res = judge_volume(v, seen)
+        if write:
+            identity_v2.record(res["disk_id"], res["status"], seen)
+        if res["status"] == "new":
             unknown.append(v)
             continue
-        why = identity_conflict(d, v, how) or serial_conflict(d, v)
-        if why:
+        if res["status"] == "uncertain":
             # 不自動採用，也不自動當成新碟——交給使用者判斷
+            suspect.append((get_disk(res["candidates"][0]["disk_id"]), v,
+                            _uncertain_why(res)))
+            continue
+        d = get_disk(res["disk_id"])
+        why = identity_conflict(d, v, seen) or serial_conflict(d, v)
+        if why:
             suspect.append((d, v, why))
             continue
-        known.append((d, v))
         if write:
             touch_seen(d["disk_id"], v)
-            _backfill_identity(d, v)
+            _backfill_identity(d, seen)
+            d = get_disk(d["disk_id"])
+        known.append((d, v))
     return known, unknown, suspect
 
 
-def _backfill_identity(d: sqlite3.Row, vol: Volume) -> None:
-    """登記時沒抓到的 GUID／實體碟序號，之後看到了就補上。
+def _uncertain_why(res: dict) -> str:
+    parts = [f"像「{get_disk(c['disk_id'])['nickname']}」：{c['why']}"
+             for c in res["candidates"]]
+    return "無法確定是哪一顆。" + "；".join(parts)
 
-    只補空的，不覆寫既有值——覆寫就是克隆碟偷天換日的入口。
+
+def _backfill_identity(d: sqlite3.Row, seen: dict) -> None:
+    """登記時沒抓到的識別資料，之後看到了就補上。
+
+    只補空的，不覆寫既有值——覆寫就是複製碟偷天換日的入口。
+    分割表識別碼只在磁碟區 GUID 相符時補：那才證明現在讀到的分割表是這一顆的。
     """
-    from . import identity
     fields = {}
-    try:
-        guid = identity.volume_guid_for(vol.mount)
-    except Exception:
-        guid = ""
-    if guid and not (d["volume_guid"] or ""):
-        fields["volume_guid"] = guid
-    ds = str(vol.extra.get("disk_serial") or "").strip()
-    if ds and not (d["disk_serial"] or ""):
-        fields["disk_serial"] = ds
+    if seen["volume_guid"] and not (d["volume_guid"] or ""):
+        fields["volume_guid"] = seen["volume_guid"]
+    if seen["adapter_serial"] and not (d["disk_serial"] or ""):
+        fields["disk_serial"] = str(seen["adapter_serial"])
+    guid_ok = seen["volume_guid"] and seen["volume_guid"] == (d["volume_guid"] or "")
+    if guid_ok and seen["table_id"] and not (d["table_id"] or ""):
+        fields.update(table_id=seen["table_id"], disk_bytes=seen["disk_bytes"],
+                      partition_offset=seen["partition_offset"])
     if fields:
         update_disk(d["disk_id"], **fields)
 
@@ -440,10 +469,10 @@ def online_mount(disk_id: int) -> str | None:
     if d is None:
         return None
     for v in list_volumes():
-        cand, how = match_volume(v)
+        cand, _status = match_volume(v)
         if cand is None or cand["disk_id"] != disk_id:
             continue
-        if identity_conflict(d, v, how) or serial_conflict(d, v):
+        if identity_conflict(d, v) or serial_conflict(d, v):
             return None
         touch_seen(disk_id, v)
         return v.mount

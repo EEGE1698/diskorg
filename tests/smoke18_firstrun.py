@@ -616,23 +616,20 @@ v = volumes.Volume(mount=DK, label="首次", serial="FR-0001", filesystem="NTFS"
 did = disks.register(v, "首次", pool="main")
 with Patch(*all_have):
     s2 = app.next_steps(admin=False)
-ck("★ v0.9.6：登記了一顆碟、設好第二份：只剩「還有 1 顆沒掃完」——健康檢查不再是獨立的一步"
-   "（一鍵掃描前會自己讀）",
+ck("★ 登記了一顆碟、設好第二份：只剩「還有 1 顆沒掃完」——健檢是選配，不列進建議",
    len(s2) == 1 and s2[0].startswith("還有 1 顆沒掃完") and "打它的編號" in s2[0]
    and not any("健康檢查" in x for x in s2), str(s2))
-cfg = config.load_settings(reload=True)
-cfg["health"]["auto_check_before_scan"] = False
-config.save_settings(cfg)
-with Patch(*all_have):
-    s2h = app.next_steps(admin=False)
-    s2a = app.next_steps(admin=True)
-ck("  把「掃描前自動讀健康」關掉的人：才會看到健康檢查那一項（還說讀 SMART 要用系統管理員開）",
-   len(s2h) == 2 and s2h[0].startswith(num["health"]) and "開始（系統管理員）" in s2h[0]
-   and s2h[1].startswith("還有 1 顆沒掃完"), str(s2h))
-ck("  已經是系統管理員：不再提醒要用系統管理員開", "系統管理員" not in s2a[0])
-cfg = config.load_settings(reload=True)
-cfg["health"]["auto_check_before_scan"] = True
-config.save_settings(cfg)
+for old in (False, True):
+    # 舊版設定檔裡還留著已經拿掉的兩個開關：照樣讀得進來，結果也一樣
+    cfg = config.load_settings(reload=True)
+    cfg["health"]["auto_check_before_scan"] = old
+    cfg["health"]["warn_before_scan_on_danger"] = old
+    config.save_settings(cfg)
+    problems = config.load_settings(reload=True).get("_problems") or []
+    with Patch(*all_have):
+        s2h = app.next_steps(admin=False)
+    ck(f"  舊設定檔的自動健檢開關是 {old}：不報錯、也不會多出健檢那一項",
+       not problems and s2h == s2, str((problems, s2h)))
 db.execute("UPDATE disk SET health_verdict='good', scan_state='done' WHERE disk_id=?", (did,))
 with Patch(*all_have):
     s3 = app.next_steps(admin=False)

@@ -178,9 +178,9 @@ def can_hold_irreplaceable(disk_row) -> tuple[bool, str]:
     """這顆碟可以收「弄丟就再也拿不到」的資料嗎？回傳 (可不可以, 理由)。"""
     v = _verdict(disk_row)
     if v in BLOCKS_IRREPLACEABLE:
-        return False, "健康判定為「危險」，依設定不放不可再生的資料"
+        return False, "健檢結果是「建議備份」，依設定不放不可再生的資料"
     if v == "watch":
-        return True, "健康判定為「注意」：可以放，但排序上讓良好的碟先拿"
+        return True, "健檢結果是「有過紀錄」：可以放，但排序上讓正常的碟先拿"
     if v == "unknown":
         return True, ("SMART 讀不到（外接盒不傳很常見）：可以放，"
                       "但建議換線／換孔再檢查一次")

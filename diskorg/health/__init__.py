@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 
-from .. import db, disks
+from .. import db, disks, identity_v2
 from ..config import load_settings
 from . import smartctl, verdict, winevent
 
@@ -58,14 +58,8 @@ def check_disk(disk_id: int, mount: str | None = None,
             disks.update_disk(disk_id, smart_type=smart["device_type"])
 
     # --- 2) Windows 事件記錄
-    disk_number = _disk_number_of(d, mount)
-    # 設定檔的 health.event_days 以前沒接上，改了也沒用（永遠是預設 180 天）
-    ev = winevent.collect(disk_number=disk_number, disk_id=disk_id,
-                          days=int(load_settings()["health"].get("event_days", 180)))
-    snap["win_event_errors"] = ev["count"]
-    snap["_events"] = ev["events"]
-    snap["_events_attributable"] = ev.get("attributable", True)
-    snap["_events_system_total"] = ev.get("total_system_events", 0)
+    table_id, disk_bytes = _event_key(d, mount, snap.get("serial"))
+    _add_events(snap, table_id, disk_bytes)
 
     # --- 3) 判定（含跟上一次比較）
     prev = latest(disk_id)
@@ -80,18 +74,86 @@ def check_disk(disk_id: int, mount: str | None = None,
     return snap
 
 
-def _disk_number_of(d, mount: str | None) -> int | None:
-    """跟 smartctl.read_for_disk 用同一個認法（volume_for），不要各寫一套。
+def _event_key(d, mount: str | None, drive_serial: str | None = None) -> tuple[str, int | None]:
+    """拿來找「這顆碟的錯誤」的識別：分割表識別碼加精確容量。
 
-    以前這裡是「卷序號相同就取」排在「掛載點相同」前面：克隆碟／撞號時，
-    事件記錄會查到另一顆碟的實體編號。
+    登記裡有就用登記的；沒有的話，掛載點上確定就是這一顆時用現在讀到的。
     """
-    from ..volumes import list_volumes
-    vol = smartctl.volume_for(d, mount, list_volumes())
-    if vol is None:
-        return None
-    n = vol.extra.get("disk_number")
-    return int(n) if n is not None else None
+    vol = smartctl.volume_for(d, mount, disks.list_volumes())
+    seen = None
+    if vol is not None:
+        seen = disks.observed(vol)
+        if drive_serial:
+            seen["drive_serial"] = drive_serial
+            identity_v2.record(d["disk_id"], "known", seen)
+    if d["table_id"]:
+        return _known_key(d)
+    if seen and seen["table_id"] and seen["volume_guid"] \
+            and seen["volume_guid"] == d["volume_guid"]:
+        return seen["table_id"], seen["disk_bytes"]
+    return "", None
+
+
+def _known_key(d) -> tuple[str, int | None]:
+    """登記的識別。整顆複製出來、兩顆都登記過的碟識別完全相同，接碟紀錄分不出
+    是哪一顆，所以當成沒有（同一顆硬碟的不同分割區不算：錯誤本來就是同一顆的）。
+    """
+    twins = db.scalar("SELECT COUNT(*) FROM disk WHERE table_id=? AND disk_bytes IS ?"
+                      " AND partition_offset IS ? AND disk_id<>?",
+                      (d["table_id"], d["disk_bytes"], d["partition_offset"], d["disk_id"]))
+    return ("", None) if twins or not d["table_id"] else (d["table_id"], d["disk_bytes"])
+
+
+def _add_events(snap: dict, table_id: str, disk_bytes: int | None) -> None:
+    # 設定檔的 health.event_days 以前沒接上，改了也沒用（永遠是預設 180 天）
+    ev = winevent.collect(table_id, disk_bytes, disk_id=snap["disk_id"],
+                          days=int(load_settings()["health"].get("event_days", 180)))
+    if ev["query_ok"]:
+        winevent.rebuild_attribution([(x["disk_id"], *_known_key(x))
+                                      for x in disks.list_disks(active_only=False)
+                                      if _known_key(x)[0]])
+    snap["win_event_errors"] = ev["count"] if ev["attributable"] else None
+    snap["_events"] = ev["events"]
+    snap["_events_attributable"] = ev["attributable"]
+    snap["_events_system_total"] = ev["total_system_events"]
+
+
+def refresh_stale() -> list[int]:
+    """重算以前歸錯磁碟錯誤的健康判定。回傳這次重算了哪幾顆。
+
+    舊的那幾筆保留，只標上被取代的時間。分割表識別碼還沒讀到的碟，先把來源不明的
+    磁碟錯誤拿掉重算；health_stale 留著，等下次接上讀到識別碼再算一次完整的。
+    """
+    done = []
+    for d in disks.list_disks(active_only=False):
+        if not d["health_stale"]:
+            continue
+        did = d["disk_id"]
+        src = db.q1("SELECT * FROM disk_health WHERE disk_id=?"
+                    " ORDER BY checked_at DESC, health_id DESC LIMIT 1", (did,))
+        if src is None:
+            disks.update_disk(did, health_stale=0)
+            continue
+        table_id, disk_bytes = _known_key(d)
+        if not table_id and src["superseded_at"] is None \
+                and not src["win_event_errors"]:
+            continue        # 已經先算過一次了，還在等識別碼
+        snap = {k: src[k] for k in _COLUMNS if k in src.keys()}
+        snap["_read_errors_lifetime"] = scan_read_errors_lifetime(did)
+        _add_events(snap, table_id, disk_bytes)
+        if table_id and not snap["_events_attributable"]:
+            continue        # 這次查不到事件記錄：不要用「不知道」蓋掉現在的判定
+        snap["verdict"], snap["reasons"] = verdict.judge(snap, None, d)
+        with db.transaction():
+            db.execute("UPDATE disk_health SET superseded_at=?"
+                       " WHERE disk_id=? AND superseded_at IS NULL"
+                       " AND (COALESCE(win_event_errors,0)>0 OR health_id=?)",
+                       (db.now_iso(), did, src["health_id"]))
+            _insert(snap)
+            disks.update_disk(did, health_verdict=snap["verdict"],
+                              health_stale=0 if table_id else 1)
+        done.append(did)
+    return done
 
 
 _COLUMNS = [
@@ -120,11 +182,12 @@ def _insert(snap: dict) -> int:
 
 # ---------------------------------------------------------------- 查詢
 def latest(disk_id: int):
-    return db.q1("SELECT * FROM disk_health WHERE disk_id=?"
+    return db.q1("SELECT * FROM disk_health WHERE disk_id=? AND superseded_at IS NULL"
                  " ORDER BY checked_at DESC, health_id DESC LIMIT 1", (disk_id,))
 
 
 def history(disk_id: int, limit: int = 30):
+    """全部的紀錄，包含已被重算取代的（superseded_at 有值），畫面要標出來。"""
     return db.q("SELECT * FROM disk_health WHERE disk_id=?"
                 " ORDER BY checked_at DESC, health_id DESC LIMIT ?",
                 (disk_id, limit))
@@ -132,7 +195,7 @@ def history(disk_id: int, limit: int = 30):
 
 def delta(disk_id: int) -> dict:
     """最新一筆跟上一筆的差異。空的代表沒有可比的歷史。"""
-    rows = db.q("SELECT * FROM disk_health WHERE disk_id=?"
+    rows = db.q("SELECT * FROM disk_health WHERE disk_id=? AND superseded_at IS NULL"
                 " ORDER BY checked_at DESC, health_id DESC LIMIT 2", (disk_id,))
     if len(rows) < 2:
         return {}

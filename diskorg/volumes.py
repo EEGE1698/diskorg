@@ -25,6 +25,12 @@ DRIVE_TYPE_NAMES = {
 }
 
 
+FVE_E_LOCKED_VOLUME = 0x80310000
+
+def volume_read_status(error_code: int) -> str:
+    return "locked" if int(error_code) == FVE_E_LOCKED_VOLUME else "unreadable"
+
+
 @dataclass
 class Volume:
     mount: str                 # "E:\\"  或 POSIX 的掛載點
@@ -38,6 +44,8 @@ class Volume:
     bus_type: str = ""         # USB / SATA / NVMe（best effort）
     media_type: str = ""       # HDD / SSD（best effort，PowerShell 給的）
     extra: dict = field(default_factory=dict)
+    read_status: str = "ok"
+    win32_error: int | None = None
 
     @property
     def used_bytes(self) -> int:
@@ -59,7 +67,12 @@ class Volume:
 
 
 # ---------------------------------------------------------------- Windows
-def _list_windows_volumes() -> list[Volume]:
+def _error_code_u32(error_code: int) -> int:
+    """把 ctypes 可能回傳的負錯誤碼轉回 Windows 的 DWORD。"""
+    return int(error_code) & 0xFFFFFFFF
+
+
+def _list_windows_volumes() -> tuple[list[Volume], list[Volume]]:
     import ctypes
     from ctypes import wintypes
 
@@ -81,6 +94,14 @@ def _list_windows_volumes() -> list[Volume]:
         ctypes.POINTER(ctypes.c_ulonglong),
     ]
     k32.GetDiskFreeSpaceExW.restype = wintypes.BOOL
+    k32.GetDiskFreeSpaceW.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    k32.GetDiskFreeSpaceW.restype = wintypes.BOOL
 
     # 關掉「找不到磁碟」的系統彈窗。
     # 一定要還原：SetErrorMode 是整個行程的全域狀態，設了不還原等於
@@ -92,6 +113,7 @@ def _list_windows_volumes() -> list[Volume]:
         pass
 
     out: list[Volume] = []
+    unreadable: list[Volume] = []
     mask = k32.GetLogicalDrives()
     for i, letter in enumerate(string.ascii_uppercase):
         if not (mask >> i) & 1:
@@ -111,7 +133,14 @@ def _list_windows_volumes() -> list[Volume]:
             root, name_buf, 261, ctypes.byref(serial),
             ctypes.byref(max_comp), ctypes.byref(flags), fs_buf, 261)
         if not got:
-            # 讀不到通常是沒插媒體（讀卡機空槽），跳過
+            # 失敗碼必須在下一個 Win32 呼叫前取出，否則可能被覆寫。
+            error_code = _error_code_u32(ctypes.get_last_error())
+            if error_code in (21, 1112):
+                continue
+            unreadable.append(Volume(
+                mount=root, drive_type=type_name,
+                read_status=volume_read_status(error_code),
+                win32_error=error_code))
             continue
 
         total = ctypes.c_ulonglong(0)
@@ -125,7 +154,21 @@ def _list_windows_volumes() -> list[Volume]:
             total.value = 0
             free.value = 0
 
+        sectors_per_cluster = wintypes.DWORD(0)
+        bytes_per_sector = wintypes.DWORD(0)
+        free_clusters = wintypes.DWORD(0)
+        total_clusters = wintypes.DWORD(0)
+        cluster_bytes = None
+        if k32.GetDiskFreeSpaceW(
+                root, ctypes.byref(sectors_per_cluster),
+                ctypes.byref(bytes_per_sector), ctypes.byref(free_clusters),
+                ctypes.byref(total_clusters)):
+            cluster_bytes = int(sectors_per_cluster.value * bytes_per_sector.value)
+
         s = serial.value & 0xFFFFFFFF
+        extra = {}
+        if cluster_bytes is not None:
+            extra["cluster_bytes"] = cluster_bytes
         out.append(Volume(
             mount=root,
             label=name_buf.value or "",
@@ -134,6 +177,7 @@ def _list_windows_volumes() -> list[Volume]:
             drive_type=type_name,
             capacity_bytes=int(total.value),
             free_bytes=int(free.value),
+            extra=extra,
         ))
 
     if prev_mode is not None:
@@ -142,8 +186,8 @@ def _list_windows_volumes() -> list[Volume]:
         except Exception:
             pass
 
-    _enrich_windows(out)
-    return out
+    _enrich_windows(out + unreadable)
+    return out, unreadable
 
 
 _PS_SCRIPT = r"""
@@ -160,6 +204,13 @@ foreach ($p in (Get-Partition | Where-Object { $_.DriveLetter })) {
         Serial     = [string]$d.SerialNumber
         DiskSize   = [int64]$d.Size
         DiskNumber = [int]$p.DiskNumber
+        PartitionStyle = [string]$d.PartitionStyle
+        Guid       = [string]$d.Guid
+        Signature  = [string]$d.Signature
+        UniqueId   = [string]$d.UniqueId
+        PartOffset = [int64]$p.Offset
+        PartSize   = [int64]$p.Size
+        PartGuid   = [string]$p.Guid
     }
 }
 $rows | ConvertTo-Json -Compress
@@ -191,6 +242,16 @@ def _enrich_windows(vols: list[Volume]) -> None:
             v.extra["disk_serial"] = (d.get("Serial") or "").strip()
             v.extra["disk_size"] = d.get("DiskSize")
             v.extra["disk_number"] = d.get("DiskNumber")
+            for source, target in (
+                    ("PartitionStyle", "partition_style"),
+                    ("Guid", "disk_guid"),
+                    ("Signature", "disk_signature"),
+                    ("UniqueId", "unique_id"),
+                    ("PartOffset", "partition_offset"),
+                    ("PartSize", "partition_size"),
+                    ("PartGuid", "partition_guid")):
+                if source in d:
+                    v.extra[target] = d[source]
     except Exception:
         return
 
@@ -226,13 +287,31 @@ def _list_posix_volumes() -> list[Volume]:
     return list(seen.values())
 
 
+_unreadable: list[Volume] = []
+
+
 def list_volumes() -> list[Volume]:
+    """讀得到的磁碟區。讀不到的（上鎖、壞掉）不在裡面：它們沒有序號和容量，
+    混進來會被當成一顆新碟。要知道有哪些讀不到，看 list_unreadable()。
+    """
+    global _unreadable
     try:
-        return _list_windows_volumes() if IS_WINDOWS else _list_posix_volumes()
+        if IS_WINDOWS:
+            readable, _unreadable = _list_windows_volumes()
+            return readable
+        return _list_posix_volumes()
     except Exception as e:
         from . import ui
         ui.error(f"偵測磁碟區失敗：{e}")
         return []
+
+
+def list_unreadable() -> list[Volume]:
+    """**上一次** list_volumes() 時插著、但讀不到的磁碟區（上鎖或其他錯誤）。
+
+    不重新列舉：列舉要跑 PowerShell，一張畫面只該跑一次。
+    """
+    return list(_unreadable)
 
 
 def volume_at(mount: str) -> Volume | None:

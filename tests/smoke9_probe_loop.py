@@ -251,8 +251,8 @@ why = disks.identity_conflict(d, newvol)
 check("★ 綁完之後身分檢查不再擋（舊版會永遠顯示⚠身分不符）",
       why is None, str(why))
 cand, how = disks.match_volume(newvol)
-check("認碟認得出來，而且是靠 GUID",
-      cand is not None and cand["disk_id"] == did and how == "guid",
+check("認碟認得出來，而且是確定的",
+      cand is not None and cand["disk_id"] == did and how == "known",
       f"{cand['disk_id'] if cand else None} / {how}")
 try:
     scanner._make_guard(did, NEW)

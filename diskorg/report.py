@@ -293,7 +293,7 @@ def _health_html(ov: list[dict]) -> str:
     for d in ov:
         h = health.latest(d["disk_id"])
         if h is None:
-            rows.append([d["nickname"], _tag("未檢查"), "-", "-", "-", "-",
+            rows.append([d["nickname"], _tag(hv.NOT_CHECKED), "-", "-", "-", "-",
                          "-", "-", "-", "-", ""])
             continue
         any_checked = True
@@ -509,13 +509,13 @@ def build_html(path: str | None = None) -> str:
     if risks:
         nf = sum(r["files"] for r in risks)
         nb = sum(r["bytes"] for r in risks)
-        parts.append("<h2>0. ⚠ 現在就該處理：不可再生的資料在危險的碟上</h2>")
+        parts.append("<h2>0. ⚠ 建議先處理：不可再生的資料在「建議備份」的碟上</h2>")
         parts.append(
             '<div class="note bad">這一節跟其他節不一樣——其他節是規劃用的原料，'
             f'這一節是<b>已經發生的風險</b>。目前有 <b>{nf:,} 個檔案'
-            f'（{fmt_size(nb)}）</b>放在健康判定為「危險」的碟上，'
+            f'（{fmt_size(nb)}）</b>放在健檢結果是「建議備份」的碟上，'
             '而它們沒有被判定為「可再取得」。<br><br>'
-            '依你的設定（危險的碟不放弄丟就再也拿不到的資料），這些應該先搬走。'
+            '依你的設定（「建議備份」的碟不放弄丟就再也拿不到的資料），這些建議先另存一份。'
             '「未判定」也算在內，因為逐檔判定是第②段的工作，'
             '在判出來之前一律當成不可再生——這個方向錯了只是多佔好碟的空間，'
             '反過來錯了資料就沒了。</div>')
@@ -534,10 +534,10 @@ def build_html(path: str | None = None) -> str:
     if cap["disks"]:
         parts.append("<h2>0b. 不可再生的資料還放得下多少</h2>")
         parts.append(
-            '<div class="note">依「危險的碟只是不放不可再生的資料」這個設定算出來的。'
+            '<div class="note">依「建議備份的碟只是不放不可再生的資料」這個設定算出來的。'
             f'目前可用餘裕 <b>{fmt_size(cap["free_for_irreplaceable"])}</b>；'
             f'被擋住的碟容量共 {fmt_size(cap["capacity_blocked"])}（仍可放可再取得的東西）。'
-            '<br>「優先序」是第③段配置時的取用順序：良好的碟先用完，'
+            '<br>「優先序」是第③段配置時的取用順序：正常的碟先用完，'
             '才輪到讀不到 SMART 與「注意」的碟。'
             '<br><b>SMART 讀不到不算擋。</b>你的碟全部外接，USB 外接盒常常不傳 '
             'SMART——如果「讀不到」等於「不能放重要資料」，八顆碟可能有六顆沒資格，'
