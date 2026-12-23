@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _bootstrap  # noqa: E402
 
 config = _bootstrap.isolate("flow")
-from diskorg import app, db, disks, health, identity, report, tools, volumes  # noqa: E402
+from diskorg import app, db, disks, health, identity, report, scanner, tools, volumes  # noqa: E402
 from diskorg.health import smartctl, winevent  # noqa: E402
 
 ck = _bootstrap.Checker("smoke_flow：同一份編目連續走完整個流程")
@@ -183,6 +183,16 @@ ck("★ 備份還原後，每一顆的清單都跟備份時一樣，而且還認
    ok and ok2 and snap == {d["disk_id"]: names(d["disk_id"])
                            for d in disks.list_disks(active_only=False)}
    and [d["disk_id"] for d, _v in disks.match_online()[0]] == [a], msg2)
+
+ck.section("9) 掃描真的有接上最後一關：磁碟區 GUID 一樣，分割表是別顆的")
+insert(7, {"other.txt": "別顆的"}, guid="{GUID-1-NEW}", serial="SER-1-NEW")
+before = names(a)
+try:
+    scanner.walk_disk(a, SLOT)
+    stopped = ""
+except identity.DiskIdentityChanged as e:
+    stopped = str(e)
+ck("★ 開掃那一刻就停，清單沒有被動到", "分割表" in stopped and names(a) == before, stopped)
 
 db.close()
 sys.exit(ck.finish())

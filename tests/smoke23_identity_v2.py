@@ -142,4 +142,11 @@ ck("其他磁碟區讀取錯誤仍標示 unreadable",
    volume_read_status(5) == "unreadable"
    and volume_read_status(FVE_E_LOCKED_VOLUME + 1) == "unreadable")
 
+ck.section("分割表識別碼要配精確容量")
+only_table = dict(volume_guid=None, drive_serial=None, volume_serial=None, label="", capacity_bytes=None)
+ck("★ 識別碼相同、容量也相同：認得", status(disk(**only_table), disk(**only_table)) == "known")
+ck("★ 識別碼相同、但有一邊讀不到容量：不能只憑識別碼就認",
+   status(disk(**only_table, disk_bytes=None), disk(**only_table)) != "known"
+   and status(disk(**only_table), disk(**only_table, disk_bytes=None)) != "known")
+
 sys.exit(ck.finish())

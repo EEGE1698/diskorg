@@ -215,6 +215,10 @@ ck("★ 同一顆換了轉接器照樣認得", [d["disk_id"] for d, _v in disks.
 disks.archive_catalog(2, backup=False)
 ck("★ 封存過舊清單之後，原碟還是認得（封存的那筆不會跟它搶）",
    [d["disk_id"] for d, _v in disks.match_online()[0]] == [2])
+twin = disks.judge_volume(vol("M9:", "V9", "{G9}", 909, "乙"))
+ck("★ 只是標籤和容量像：請使用者選的時候只列現用的那筆，不列封存的舊清單",
+   twin["status"] == "uncertain" and [c["disk_id"] for c in twin["candidates"]] == [2],
+   str([(c["disk_id"], c["why"]) for c in twin["candidates"]]))
 net = volumes.Volume(mount="N:", label="共用", serial="NET-1", filesystem="NTFS",
                      drive_type="network", capacity_bytes=10 ** 12)
 nid = disks.register(net, "網路碟")
