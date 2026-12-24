@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
 import stat
 import sys
@@ -484,7 +485,7 @@ def _make_guard(disk_id: int, mount: str):
 
 
 # ================================================================ 第一段：走訪
-def walk_disk(disk_id: int, mount: str) -> dict:
+def walk_disk(disk_id: int, mount: str, on_tick=None) -> dict:
     """走訪整顆碟，登記檔案與資料夾。回傳統計。"""
     skip_dirs = _skip_set()
     skip_exts = _skip_exts()
@@ -643,6 +644,8 @@ def walk_disk(disk_id: int, mount: str) -> dict:
         folder_buf.append((disk_id, "", path_key(""), None, "", 0, now, run_id))
 
         while stack:
+            if on_tick:
+                on_tick()
             rel_dir = stack.pop()
             abs_dir = os.path.join(mount, rel_dir.replace("/", os.sep)) if rel_dir else mount
             # 節流的身分檢查：碟還在不在、是不是還是同一顆
@@ -675,6 +678,9 @@ def walk_disk(disk_id: int, mount: str) -> dict:
                         db.log_error(disk_id, run_id, abs_dir, "walk-iter",
                                      str(e), db.classify_oserror(e))
                         break
+
+                    if on_tick:
+                        on_tick()
 
                     name = _clean(entry.name)
                     rel = f"{rel_dir}/{name}" if rel_dir else name
@@ -1407,7 +1413,7 @@ def rollup_folders(disk_id: int) -> None:
 
 # ================================================================ 第二段：探測
 def probe_disk(disk_id: int, mount: str, limit: int | None = None,
-               retry_partial: bool = False) -> dict:
+               retry_partial: bool = False, on_tick=None) -> dict:
     """對還沒探測過的檔案做重活。可中斷續作。
 
     `retry_partial=True` 會把上一輪留下的 partial（縮圖抽不出來、EXIF 沒輸出
@@ -1556,6 +1562,8 @@ def probe_disk(disk_id: int, mount: str, limit: int | None = None,
             guard.check(force=True)     # 每批開頭驗一次
 
             for r in rows:
+                if on_tick:
+                    on_tick()
                 if limit and (n_ok + n_fail) >= limit:
                     raise Interrupted()
                 guard.check()           # 節流檢查，每 3 秒真的去讀一次
@@ -2094,10 +2102,17 @@ def _keep_old_thumb(fid: int, dst: str) -> None:
         db.log_error(None, None, dst, "thumb-keep", str(e), "其他")
 
 
+def _note_used_space(disk_id: int, mount: str) -> None:
+    try:
+        disks.update_disk(disk_id, scanned_used_bytes=shutil.disk_usage(mount).used)
+    except OSError:
+        disks.update_disk(disk_id, scanned_used_bytes=None)     # 不知道就不要留著更早的
+
+
 # ================================================================ 對外入口
 def scan(disk_id: int, mount: str, do_walk: bool = True,
          do_probe: bool = True, limit: int | None = None,
-         retry_partial: bool = False) -> dict:
+         retry_partial: bool = False, on_tick=None) -> dict:
     t0 = time.time()
     result: dict = {}
 
@@ -2114,8 +2129,10 @@ def scan(disk_id: int, mount: str, do_walk: bool = True,
 
     if do_walk:
         ui.section("第 1 段：走訪目錄（快，只讀目錄資訊）")
-        result["walk"] = walk_disk(disk_id, mount)
+        result["walk"] = walk_disk(disk_id, mount, on_tick=on_tick)
         st = result["walk"]["status"]
+        if st == "done":
+            _note_used_space(disk_id, mount)
         if cfg_backup.get("after_each_disk", True) and st == "done":
             ok2, msg2, _ = db.backup_catalog(reason="walked")
             if ok2:
@@ -2136,9 +2153,10 @@ def scan(disk_id: int, mount: str, do_walk: bool = True,
             else:
                 return result
     if do_probe:
-        ui.section("第 2 段：探測檔案（雜湊／metadata／縮圖，可隨時 Ctrl+C 中斷）")
+        ui.section("第 2 段：探測檔案（雜湊／metadata／縮圖，可隨時按 Q 停止）")
         result["probe"] = probe_disk(disk_id, mount, limit=limit,
-                                     retry_partial=retry_partial)
+                                     retry_partial=retry_partial,
+                                     on_tick=on_tick)
         # ★ 探測完也備份一次。
         #   以前只有「掃描前」與「走訪完」各一份——而探測才是最花時間的那一段
         #   （30 萬檔要好幾個小時的雜湊與 metadata）。探測完到下一次掃描之間

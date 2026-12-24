@@ -13,7 +13,7 @@ from typing import Any, Iterable
 
 from .config import DB_PATH, ensure_dirs
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 SCHEMA_SQL = """
 -- 硬碟登記 -----------------------------------------------------------
@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS disk (
     table_id            TEXT,                   -- 分割表識別碼（v10），見 identity_v2
     disk_bytes          INTEGER,                -- 整顆硬碟的精確容量，跟 table_id 一起看
     partition_offset    INTEGER,                -- 磁碟區在硬碟上的起點：同一顆硬碟的兩個分割區靠它分開
+    scanned_used_bytes  INTEGER,                -- 上次走完整顆時的已用空間（free_bytes 每次接上都會更新，不能拿來比）
     walk_status         TEXT DEFAULT 'never',   -- 最後一次走訪的結果，見 scanner.STATES
     smart_serial        TEXT,                   -- smartctl 讀到的碟序號，健康檢查靠它認碟
     smart_type          TEXT,                   -- 有效的 smartctl -d 型別（USB 橋接用）
@@ -770,6 +771,11 @@ _V10_COLUMNS = [
     ("disk_health", "superseded_at", "TEXT"),
 ]
 
+# v10 -> v11：「已用空間比上次掃描多／少」
+_V11_COLUMNS = [
+    ("disk", "scanned_used_bytes", "INTEGER"),
+]
+
 # v4 -> v5：路徑大小寫、雜湊語意、硬連結
 _V5_COLUMNS = [
     ("file", "path_key", "TEXT"),
@@ -1064,6 +1070,10 @@ def _migrate(conn: sqlite3.Connection, from_version: int) -> None:
         conn.execute("UPDATE disk SET health_stale=1 WHERE disk_id IN"
                      " (SELECT disk_id FROM disk_health"
                      "  WHERE COALESCE(win_event_errors,0)>0)")
+    if from_version < 11:
+        # 舊的掃描沒記過，留 NULL = 不知道，畫面就不比
+        for table, name, coltype in _V11_COLUMNS:
+            _add_column_if_missing(conn, table, name, coltype)
 
 
 def _pathkey(rel) -> str:
@@ -1443,7 +1453,7 @@ def bind_second_copy(folder) -> str:
         "建立時間": now_iso(),
         "說明": ("diskorg 用這個檔案確認「這裡就是你選的第二份備份位置」。"
                  "不要刪它：刪掉的話，備份會停止放到這裡，直到你在"
-                 "「設定 → 編目備份的第二份」重選一次。"),
+                 "「其他 → 備份與還原 → 第二份備份放哪裡」重選一次。"),
     }
     # ★ v0.9.3：跟備份一樣，先寫暫存檔、fsync，才改成正式檔名——
     #   寫到一半被拔掉的話，正式檔名不會以「讀不懂」的樣子留在那裡擋住下一次
@@ -1489,14 +1499,14 @@ def second_copy_target() -> tuple[str, str, str]:
 
 _SECOND_WHY = {
     "none": "；**只有本機這一份**——系統碟掛掉就一起沒了，"
-            "建議到「設定 → 編目備份的第二份」選一顆外接碟",
+            "建議到「其他 → 備份與還原 → 第二份備份放哪裡」選一顆外接碟",
     "missing": "；第二份沒放：{w} 現在找不到（外接碟沒接上，或碟機代號換了），"
-               "這次只有本機一份。代號換了的話，到「設定 → 編目備份的第二份」重選一次",
+               "這次只有本機一份。代號換了的話，到「其他 → 備份與還原 → 第二份備份放哪裡」重選一次",
     "unbound": "；第二份沒放：{w} 是舊版設定的位置，這一版開始要確認"
-               "「那裡是不是你選的那顆碟」——到「設定 → 編目備份的第二份」重選一次就好",
+               "「那裡是不是你選的那顆碟」——到「其他 → 備份與還原 → 第二份備份放哪裡」重選一次就好",
     "mismatch": "；第二份沒放：{w} 現在不是你選的那個位置（裡面沒有這份編目的"
                 "識別檔——多半是碟機代號換給了別顆碟），這次只有本機一份。"
-                "接上你選的那顆碟，或到「設定 → 編目備份的第二份」重選",
+                "接上你選的那顆碟，或到「其他 → 備份與還原 → 第二份備份放哪裡」重選",
 }
 
 
@@ -1635,7 +1645,7 @@ def backup_catalog(reason: str = "", second_copy_dir: str | None = None,
     ★ 第二份的資料夾**不會自己建**。碟機代號是 Windows 隨時會重新分配的：
       外接碟今天是 E:、明天可能是 F:，而 E: 可能換成另一顆碟——
       以前的 makedirs 會在那顆「剛好掛在 E: 的別顆碟」上建資料夾、
-      把編目備份放進去。資料夾由「設定 → 編目備份的第二份」選碟時建好；
+      把編目備份放進去。資料夾由「其他 → 備份與還原 → 第二份備份放哪裡」選碟時建好；
       之後找不到它，就代表外接碟沒接上或代號換了，這次只放本機、並且說清楚。
     """
     import os as _os

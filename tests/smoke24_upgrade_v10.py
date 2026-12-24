@@ -37,7 +37,8 @@ def vol(mount, serial, guid, sig, label="", **extra):
 
 
 # ---- 做一份真正的 v9 編目：把 v10 新增的表和欄位拿掉
-NEW = {"disk": ("table_id", "disk_bytes", "partition_offset", "health_stale"),
+NEW = {"disk": ("table_id", "disk_bytes", "partition_offset", "health_stale",
+                "scanned_used_bytes"),
        "disk_health": ("superseded_at",)}
 c = sqlite3.connect(str(config.DB_PATH))
 c.executescript(db.SCHEMA_SQL)
@@ -71,14 +72,14 @@ db.init_db()
 for t, rows in OLD.items():
     now = [tuple(r) for r in db.q(f"SELECT {','.join(OLD_COLS[t])} FROM {t} ORDER BY 1")]
     ck(f"★ {t}：筆數和每一欄的內容都跟升級前一樣", now == rows, f"{len(now)}/{len(rows)}")
-pre = [b for b in db.list_backups() if "pre-v10" in b["name"]]
+pre = [b for b in db.list_backups() if f"pre-v{db.SCHEMA_VERSION}" in b["name"]]
 ck("★ 升級前先做了一份永久備份，而且驗得過",
    len(pre) == 1 and pre[0]["keep"] and db.verify_backup(pre[0]["path"], 9)[0], str(pre))
 ck("有事件錯誤的健檢結果標成要重算",
    [d["health_stale"] for d in disks.list_disks()] == [1, 1])
 db.close()
 db.init_db()
-ck("再開一次不會重複升級", len([b for b in db.list_backups() if "pre-v10" in b["name"]]) == 1)
+ck("再開一次不會重複升級", len([b for b in db.list_backups() if f"pre-v{db.SCHEMA_VERSION}" in b["name"]]) == 1)
 
 ck.section("B) 還沒接上硬碟：先把來源不明的錯誤拿掉")
 CONN: list = []
@@ -232,6 +233,33 @@ PLUGGED[:] = [vol("P:", "PS", "", None, "實體", **bare)]
 known, unknown, suspect = disks.match_online()
 ck("★ 知道是實體硬碟、卻只剩卷序號相同：不自動放行，要問使用者",
    not known and not unknown and suspect[0][0]["disk_id"] == hid)
+
+ck.section("I) 還沒建檔就先健檢，建檔之後才存")
+
+
+def everything():
+    return [[tuple(r) for r in db.q(f"SELECT * FROM {t}")] for t in
+            ("disk", "disk_health", "disk_event", "disk_event_attribution",
+             "disk_identity_observation")]
+
+
+winevent._query = lambda days=180: {
+    "ok": True, "connections": [plug(BAD - timedelta(days=3), 777)],
+    "events": [{**EVENTS[0], "Time": (BAD - timedelta(days=2)).isoformat() + ".000"}]}
+fresh = vol("F1:", "VF", "{F1}", 777, "新碟")
+PLUGGED[:] = [fresh]
+before = everything()
+snap = health.check_volume(fresh, quiet=True)
+ck("★ 查得到這顆的 1 筆錯誤，而且完全沒寫資料庫",
+   snap["win_event_errors"] == 1 and snap["verdict"] == "watch" and everything() == before,
+   str(snap["reasons"]))
+fid = disks.register(fresh, "新碟")
+other = disks.register(vol("F2:", "VG", "{F2}", 888, "別顆"), "別顆")
+ck("★ 建檔後存進去；別顆不會被存到",
+   health.adopt(fid, snap) and health.latest(fid)["win_event_errors"] == 1
+   and disks.get_disk(fid)["health_verdict"] == "watch"
+   and not health.adopt(other, snap) and health.latest(other) is None)
+ck("  已經有健檢紀錄的不會再被蓋一次", not health.adopt(fid, snap))
 
 db.close()
 sys.exit(ck.finish())

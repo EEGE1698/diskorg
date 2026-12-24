@@ -188,7 +188,7 @@ def attribute(error_events: list[dict], connections: list[dict], query_ok: bool 
 
 
 def collect(table_id: str, disk_bytes: int, disk_id: int | None = None,
-            days: int = 180) -> dict:
+            days: int = 180, store: bool = True) -> dict:
     result = _query(days)
     events, connections = result["events"], result["connections"]
     tagged = attribute(events, connections, result["ok"])
@@ -197,7 +197,8 @@ def collect(table_id: str, disk_bytes: int, disk_id: int | None = None,
                 "total_system_events": len(events), "unattributed": len(events), "query_ok": result["ok"]}
     mine = [{**event, "DiskNumber": _disk_number_of(event)} for event, owner in zip(events, tagged)
             if owner == ("disk", table_id, disk_bytes)]
-    _store(mine, disk_id)
+    if store:
+        _store(mine, disk_id)
     return {"count": len(mine), "events": mine[:50], "attributable": True,
             "total_system_events": len(events), "unattributed": sum(1 for x in tagged if x[0] == "unknown"),
             "query_ok": True}

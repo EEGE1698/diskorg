@@ -3,7 +3,7 @@
 
 由「開始.bat」→ scripts\\start.cmd 在「還沒有 .venv」的時候呼叫，執行它的是這台
 電腦本來就有的 Python。回傳 0 之後，start.cmd 會接著開程式。
-程式裡「8) 環境檢查」補裝套件時，也是呼叫這裡的 install_packages()。
+程式裡「其他 → 設定 → 外部工具」補裝套件時，也是呼叫這裡的 install_packages()。
 
 ★ 這個檔案刻意只用很舊的 Python 也讀得懂的語法（沒有 f-string、沒有型別標註）：
   Python 太舊的時候，要能用中文說清楚「版本太舊、怎麼換」，而不是丟出一個
@@ -319,7 +319,7 @@ def setup(root):
     for line in failure_hint(tails):
         say("    " + line)
     say("    程式還是可以開，只是上面那些功能做不了。掃描之前請先補裝：")
-    say("    進程式後選「8) 環境檢查」，它會問你要不要再裝一次。")
+    say("    進程式後選「其他 → 設定 → 外部工具」，它會問你要不要再裝一次。")
     say("    安裝紀錄：{0}".format(log.shown(root)))
     if ask_yes_no("先開程式嗎？", default=True):
         return 0

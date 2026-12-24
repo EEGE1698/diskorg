@@ -22,6 +22,14 @@ if os.name == "nt":
         pass
 
 
+class Quit(Exception):
+    """使用者按 Q：離開整個程式。由 app.main() 接住。"""
+
+
+def _quit_key(raw: str) -> bool:
+    return _norm(raw).lower() in ("q", "ㄆ")        # ㄆ：注音輸入法沒切走時的 Q 鍵
+
+
 def set_title(text: str) -> None:
     """視窗標題列（Windows）。以前標題是 C:\\Windows\\System32\\cmd.exe，
     看不出這個黑色視窗就是程式本身。"""
@@ -96,10 +104,12 @@ def ask_menu(header: str, options: list[tuple[str, str]], back_label: str = "返
         section(header)
         for i, (_key, label) in enumerate(options, start=1):
             print(f"    {i}) {label}")
-        print(f"    0) {back_label}")
+        print(f"    0 {back_label}　Q 離開")
         raw = _input_line("\n  請選擇編號： ")
         if raw is None:
             return "0"
+        if _quit_key(raw):
+            raise Quit
         raw = _norm(raw)
         if raw == "0":
             return "0"
@@ -123,6 +133,8 @@ def ask_pick(header: str, items: list[str], allow_back: bool = True,
         raw = _input_line("\n  請選擇編號： ")
         if raw is None:
             return -1
+        if _quit_key(raw):
+            raise Quit
         raw = _norm(raw)
         if raw == "0" and allow_back:
             return -1
@@ -145,6 +157,8 @@ def ask_multi(header: str, items: list[str], back_label: str = "返回") -> list
         raw = _input_line("\n  請選擇： ")
         if raw is None:
             return []
+        if _quit_key(raw):
+            raise Quit
         raw = _norm(raw).lower()
         if raw in ("0", ""):
             return []

@@ -334,7 +334,7 @@ with Patch((se, "run_logged", fake_run_ok),
     rcf, outf = capture(se.setup, RT, inputs=["", ""])
 ck("  套件裝不起來：說是哪一個、做什麼用、多半是網路，問要不要先開程式（Y → 0）",
    rcf == 0 and "pillow-heif" in outf and "HEIC" in outf and "網路" in outf
-   and "8) 環境檢查" in outf and "先開程式嗎" in outf)
+   and "其他 → 設定 → 外部工具" in outf and "先開程式嗎" in outf)
 new_root()
 with Patch((se, "run_logged", fake_run_ok),
            (se, "install_packages", lambda p, r, log, tails=None: [r[1]])):
@@ -589,22 +589,22 @@ ck("★ launch.py：先切到程式資料夾（系統管理員視窗的工作目
 
 # ═══════════════════════════════════════════════ E：接下來建議做
 ck.section("E) 首頁上方的「接下來建議做」")
-num = {k: f"更多功能 → {i})" for i, (k, _l) in enumerate(app.MAIN_MENU, 1)}
+from diskorg import pages  # noqa: E402
 none_have = ((tools, "have", lambda k: False), (tools, "have_pillow", lambda: False),
              (tools, "have_heif", lambda: False))
 all_have = ((tools, "have", lambda k: True), (tools, "have_pillow", lambda: True),
             (tools, "have_heif", lambda: True))
 with Patch(*none_have):
     s0 = app.next_steps(admin=False)
-ck("★ 第一次：環境檢查 → 第二份 → 接上碟，照這個順序；位置寫成「更多功能 → N)」跟選單一樣",
-   len(s0) == 3 and s0[0].startswith(num["env"] + " 環境檢查") and "7 樣" in s0[0]
-   and s0[1].startswith(num["settings"] + " 設定 → 編目備份的第二份")
-   and s0[2].startswith("接上要整理的碟，在下面的清單打它的編號")
+ck("★ 第一次：外部工具 → 第二份備份 → 接上硬碟，照這個順序；位置跟選單一樣",
+   len(s0) == 3 and s0[0].startswith(pages.WHERE["env"] + " ") and "7 樣" in s0[0]
+   and s0[1].startswith(pages.WHERE["backup2"] + " ")
+   and s0[2].startswith("接上要整理的硬碟") and "自動辨識" in s0[2]
    and "取個名字" in s0[2], str(s0))
 with Patch(*all_have):
     s1 = app.next_steps(admin=False)
-ck("  工具都裝好：環境檢查那一項消失", not any("環境檢查" in x for x in s1)
-   and s1[0].startswith(num["settings"]))
+ck("  工具都裝好：環境檢查那一項消失", not any("外部工具" in x for x in s1)
+   and s1[0].startswith(pages.WHERE["backup2"]))
 
 cfg = config.load_settings(reload=True)
 cfg["backup"]["second_copy_dir"] = os.path.join(SB, "_fr_second")
@@ -617,7 +617,7 @@ did = disks.register(v, "首次", pool="main")
 with Patch(*all_have):
     s2 = app.next_steps(admin=False)
 ck("★ 登記了一顆碟、設好第二份：只剩「還有 1 顆沒掃完」——健檢是選配，不列進建議",
-   len(s2) == 1 and s2[0].startswith("還有 1 顆沒掃完") and "打它的編號" in s2[0]
+   len(s2) == 1 and s2[0].startswith("還有 1 顆沒掃完") and "繼續掃描" in s2[0]
    and not any("健康檢查" in x for x in s2), str(s2))
 for old in (False, True):
     # 舊版設定檔裡還留著已經拿掉的兩個開關：照樣讀得進來，結果也一樣
@@ -652,8 +652,6 @@ def raise_it(*a, **k):
 
 with Patch((app.report, "disk_overview", raise_it)):
     ck("  算提示時出錯：不顯示提示，不可以擋住首頁", app.next_steps() == [])
-for label in ("編目備份的第二份", "環境檢查", "硬碟健康檢查"):
-    ck(f"  提示裡提到的「{label}」真的是選單上的字", label in app_src)
 cfg = config.load_settings(reload=True)
 cfg["backup"]["second_copy_dir"] = ""
 config.save_settings(cfg)
@@ -729,18 +727,22 @@ README = rd("README.md").decode("utf-8")
 ck("★ README 是給安裝的人看的：開始.bat、系統管理員、解除封鎖、接下來建議做、出問題怎麼辦",
    all(k in README for k in ("開始.bat", "開始（系統管理員）", "解除封鎖", "接下來建議做",
                             "找不到 Python", "程式出錯", "升級")))
-ck("★ README 沒有修改紀錄與技術細節（那些在 docs\\）",
-   not any(k in README for k in ("DEBUG_REPORT", "schema", "smoke", "v0.9.3", "v0.9.2",
+# 註解（2026-12-24，使用者決定）：這條原本連「下載」那張舊版下載表都擋，是當初寫得太寬。
+# 版本介紹和舊版下載表是開發過程的紀錄，留在 README；所以只跳過下載表的那幾列，
+# 其他地方出現這些字一樣算錯。
+README_TEXT = "\n".join(x for x in README.splitlines()
+                        if not re.match(r"\| v[\d.]+ \| \[diskorg_v[\d.]+\.zip\]\(archive/", x))
+ck("★ README 沒有技術細節與舊的修正報告（舊版下載表除外）",
+   not any(k in README_TEXT for k in ("DEBUG_REPORT", "schema", "smoke", "v0.9.3", "v0.9.2",
                                  "突變", "fsync", "反向驗證", "第 12 輪")), "")
 ck("  README 不長（< 200 行）", README.count("\n") < 200, str(README.count("\n")))
 from diskorg import __version__  # noqa: E402
 ck("  README 裡的畫面跟程式現在的版本一樣", f"v{__version__}   [階段① 讀檔]" in README)
-menu_lines = [f"    {i}) {label}" for i, (_k, label) in enumerate(app.MAIN_MENU, 1)]
-ck("  README 裡的「更多功能」就是程式現在的選單（編號、字都一樣）",
-   all(("    " + ml) in README for ml in menu_lines) and "更多功能" in README)
-ck("  README 的首頁畫面有「插著的硬碟」清單、「更多功能」、「0) 離開」",
-   "插著的硬碟" in README and "更多功能（報表、爭議區、設定、手動編輯硬碟…）" in README
-   and "0) 離開" in README)
+spots = re.findall(r"「((?:其他|已建檔的硬碟|新增硬碟) → [^」]+)」", README)
+ck("★ README 寫到的選單位置，都是程式現在真的有的", len(spots) >= 2
+   and all(any(w.startswith(x) or x.startswith(w) for w in pages.WHERE.values()) for x in spots), str(spots))
+ck("  README 的首頁畫面就是程式現在的樣子",
+   all(x in README for x in ("接著的硬碟", "1  已建檔的硬碟", "2  新增硬碟", "3  其他", "Q 離開")))
 with Patch(*((tools, "have", lambda k: False), (tools, "have_pillow", lambda: True),
              (tools, "have_heif", lambda: True))):
     cfg = config.load_settings(reload=True)

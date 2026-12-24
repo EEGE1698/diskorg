@@ -18,7 +18,7 @@ from .. import db, disks, identity_v2
 from ..config import load_settings
 from . import smartctl, verdict, winevent
 
-__all__ = ["check_disk", "history", "latest", "delta", "available",
+__all__ = ["check_disk", "check_volume", "adopt", "history", "latest", "delta", "available",
            "smartctl", "verdict", "winevent"]
 
 
@@ -74,6 +74,52 @@ def check_disk(disk_id: int, mount: str | None = None,
     return snap
 
 
+class _Unregistered(dict):
+    """還沒建檔的碟：長得像登記列，沒有的欄位都是空的。"""
+
+    def __missing__(self, key):
+        return None
+
+
+def check_volume(vol, quiet: bool = False) -> dict:
+    """還沒建檔的碟也能先健檢。**不寫資料庫**；建檔之後再用 adopt() 存。"""
+    seen = disks.observed(vol)
+    d = _Unregistered(nickname=vol.label or vol.mount, volume_serial=vol.serial,
+                      capacity_bytes=vol.capacity_bytes)
+    snap: dict = {"disk_id": None, "checked_at": db.now_iso(), "source": "none",
+                  "scan_read_errors": 0, "_read_errors_lifetime": 0, "prev": None}
+    smart = smartctl.read_for_disk(d, vol.mount, quiet=quiet)
+    if smart:
+        snap.update(smart)
+        snap["source"] = "smartctl"
+    ev = winevent.collect(seen["table_id"], seen["disk_bytes"], days=_event_days(),
+                          store=False)
+    _note_events(snap, ev)
+    snap["_identity"] = (seen["table_id"], seen["disk_bytes"], seen["volume_guid"])
+    snap["verdict"], snap["reasons"] = verdict.judge(snap, None, d)
+    return snap
+
+
+def adopt(disk_id: int, snap: dict) -> bool:
+    """把建檔前的健檢結果存到剛建檔的這一顆。身分對不上就不存，回傳 False。"""
+    d = disks.get_disk(disk_id)
+    if d is None or latest(disk_id) is not None:
+        return False
+    table_id, size, guid = snap.get("_identity") or ("", None, "")
+    same = (guid and guid == d["volume_guid"]) or (
+        table_id and table_id == d["table_id"] and size == d["disk_bytes"])
+    if not same or (table_id and d["table_id"] and table_id != d["table_id"]):
+        return False
+    _insert({**snap, "disk_id": disk_id})
+    fields = {"health_verdict": snap["verdict"], "health_checked_at": snap["checked_at"]}
+    if snap.get("serial") and not d["smart_serial"]:
+        fields["smart_serial"] = snap["serial"]
+    if snap.get("device_type"):
+        fields["smart_type"] = snap["device_type"]
+    disks.update_disk(disk_id, **fields)
+    return True
+
+
 def _event_key(d, mount: str | None, drive_serial: str | None = None) -> tuple[str, int | None]:
     """拿來找「這顆碟的錯誤」的識別：分割表識別碼加精確容量。
 
@@ -104,14 +150,22 @@ def _known_key(d) -> tuple[str, int | None]:
     return ("", None) if twins or not d["table_id"] else (d["table_id"], d["disk_bytes"])
 
 
-def _add_events(snap: dict, table_id: str, disk_bytes: int | None) -> None:
+def _event_days() -> int:
     # 設定檔的 health.event_days 以前沒接上，改了也沒用（永遠是預設 180 天）
+    return int(load_settings()["health"].get("event_days", 180))
+
+
+def _add_events(snap: dict, table_id: str, disk_bytes: int | None) -> None:
     ev = winevent.collect(table_id, disk_bytes, disk_id=snap["disk_id"],
-                          days=int(load_settings()["health"].get("event_days", 180)))
+                          days=_event_days())
     if ev["query_ok"]:
         winevent.rebuild_attribution([(x["disk_id"], *_known_key(x))
                                       for x in disks.list_disks(active_only=False)
                                       if _known_key(x)[0]])
+    _note_events(snap, ev)
+
+
+def _note_events(snap: dict, ev: dict) -> None:
     snap["win_event_errors"] = ev["count"] if ev["attributable"] else None
     snap["_events"] = ev["events"]
     snap["_events_attributable"] = ev["attributable"]
