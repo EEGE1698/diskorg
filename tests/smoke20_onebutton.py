@@ -613,6 +613,10 @@ with Patch(*BASE):
     n1 = n_disks()
     _r, out, asked = run(app._home, inputs=["0", "2", "1", swap("1", v_n5x), "", "0", "q"])
     ck("★ 從「新增硬碟」走也一樣：換了碟就不登記、不掃", n_disks() == n1 and not SCANS and "剛才變了" in out, out[-500:])
+    PLUGGED[:] = [vol(D_NEW5, "OB-NEW5Z", fs="exFAT", label="又換")]
+    _r, out, asked = run(app._home, inputs=["0", "2", "1", "1", swap("新增頁取名時換碟", v_n5x), "", "0", "q"])
+    ck("★ 從「新增硬碟」走，取名的時候換碟：不掃", "剛才變了" in out and not SCANS
+       and disks.get_by_nickname("新增頁取名時換碟") is not None, out[-500:])
     # 已經登記了：不再登記一次
     n1 = n_disks()
     _r, out, asked = run(app._quick_register, v_n5, inputs=[""])

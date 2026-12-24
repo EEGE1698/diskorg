@@ -322,6 +322,9 @@ ok, out = ran(["其他", "紀錄", "重複與風險清單", "爭議區", "看待
 ck("★ 爭議區：決定記得下來，離開時備份一次", ok and n0 >= 1 and "已記下" in out
    and db.scalar("SELECT COUNT(*) FROM dispute WHERE status='keep_all'", (), 0) == 1
    and out.count("爭議區的決定已") == 1, out[-500:])
+ok, out = ran(["其他", "紀錄", "重複與風險清單", "爭議區", "依種類看"], ["1", "1", "3", "3", "先留著"])
+ck("★ 只寫一句備註：也算改過，離開時備份", ok and out.count("爭議區的決定已") == 1 and db.scalar(
+    "SELECT COUNT(*) FROM dispute WHERE note='先留著'", (), 0) == 1, out[-500:])
 ok, out = ran(["其他", "紀錄", "重複與風險清單", "爭議區", "依種類看"], ["1", "1", "3", "2"])
 ck("  其他裡可以改回待處理", ok and db.scalar(
     "SELECT COUNT(*) FROM dispute WHERE status='open'", (), 0) == n0, out[-500:])
