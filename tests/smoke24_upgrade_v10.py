@@ -233,5 +233,32 @@ known, unknown, suspect = disks.match_online()
 ck("★ 知道是實體硬碟、卻只剩卷序號相同：不自動放行，要問使用者",
    not known and not unknown and suspect[0][0]["disk_id"] == hid)
 
+ck.section("I) 還沒建檔就先健檢，建檔之後才存")
+
+
+def everything():
+    return [[tuple(r) for r in db.q(f"SELECT * FROM {t}")] for t in
+            ("disk", "disk_health", "disk_event", "disk_event_attribution",
+             "disk_identity_observation")]
+
+
+winevent._query = lambda days=180: {
+    "ok": True, "connections": [plug(BAD - timedelta(days=3), 777)],
+    "events": [{**EVENTS[0], "Time": (BAD - timedelta(days=2)).isoformat() + ".000"}]}
+fresh = vol("F1:", "VF", "{F1}", 777, "新碟")
+PLUGGED[:] = [fresh]
+before = everything()
+snap = health.check_volume(fresh, quiet=True)
+ck("★ 查得到這顆的 1 筆錯誤，而且完全沒寫資料庫",
+   snap["win_event_errors"] == 1 and snap["verdict"] == "watch" and everything() == before,
+   str(snap["reasons"]))
+fid = disks.register(fresh, "新碟")
+other = disks.register(vol("F2:", "VG", "{F2}", 888, "別顆"), "別顆")
+ck("★ 建檔後存進去；別顆不會被存到",
+   health.adopt(fid, snap) and health.latest(fid)["win_event_errors"] == 1
+   and disks.get_disk(fid)["health_verdict"] == "watch"
+   and not health.adopt(other, snap) and health.latest(other) is None)
+ck("  已經有健檢紀錄的不會再被蓋一次", not health.adopt(fid, snap))
+
 db.close()
 sys.exit(ck.finish())
