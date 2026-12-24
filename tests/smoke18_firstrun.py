@@ -727,8 +727,13 @@ README = rd("README.md").decode("utf-8")
 ck("★ README 是給安裝的人看的：開始.bat、系統管理員、解除封鎖、接下來建議做、出問題怎麼辦",
    all(k in README for k in ("開始.bat", "開始（系統管理員）", "解除封鎖", "接下來建議做",
                             "找不到 Python", "程式出錯", "升級")))
-ck("★ README 沒有修改紀錄與技術細節（那些在 docs\\）",
-   not any(k in README for k in ("DEBUG_REPORT", "schema", "smoke", "v0.9.3", "v0.9.2",
+# 註解（2026-12-24，使用者決定）：這條原本連「下載」那張舊版下載表都擋，是當初寫得太寬。
+# 版本介紹和舊版下載表是開發過程的紀錄，留在 README；所以只跳過下載表的那幾列，
+# 其他地方出現這些字一樣算錯。
+README_TEXT = "\n".join(x for x in README.splitlines()
+                        if not re.match(r"\| v[\d.]+ \| \[diskorg_v[\d.]+\.zip\]\(archive/", x))
+ck("★ README 沒有技術細節與舊的修正報告（舊版下載表除外）",
+   not any(k in README_TEXT for k in ("DEBUG_REPORT", "schema", "smoke", "v0.9.3", "v0.9.2",
                                  "突變", "fsync", "反向驗證", "第 12 輪")), "")
 ck("  README 不長（< 200 行）", README.count("\n") < 200, str(README.count("\n")))
 from diskorg import __version__  # noqa: E402
