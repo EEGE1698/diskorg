@@ -6,7 +6,8 @@ import sys
 import time
 
 from . import APP_NAME, __version__
-from . import db, disks, eject, health, policy, report, scanner, tools, ui
+from . import (arrive, db, disks, eject, health, plugwatch, policy, report, scanner, scanwatch,
+               tools, ui)
 from .health import verdict as hverdict
 from .config import (CONFIG_DIR, EXPORT_DIR, EXCLUDE_RULES_PATH,
                      KEYWORD_RULES_PATH, SETTINGS_PATH, ensure_dirs,
@@ -16,18 +17,6 @@ from .volumes import Volume, list_unreadable, list_volumes
 
 
 # ================================================================ 進入點
-# 「更多功能」的選單（v0.9.5 以前叫主選單）。「接下來建議做」的編號從這裡算，選單換順序時提示會跟著換。
-MAIN_MENU = [
-    ("disks", "硬碟管理（登記／編輯／查看空間）"),
-    ("scan", "掃描硬碟（階段① 讀檔）"),
-    ("status", "編目狀態"),
-    ("health", "硬碟健康檢查"),
-    ("report", "報表與匯出"),
-    ("disputes", "爭議區（之後再處理的，一律保留並備份）"),
-    ("rules", "規則檔（排除清單／關鍵字指定）"),
-    ("env", "環境檢查（外部工具）"),
-    ("settings", "設定"),
-]
 
 
 def main() -> int:
@@ -55,7 +44,11 @@ def main() -> int:
 
     # 開 init_db 之前先看一眼編目檔：init_db 會在檔案不存在時建一份空的，
     # 那一刻之後就分不出「第一次用」和「編目不見了」。
-    if not _startup_catalog_check():
+    try:
+        go_on = _startup_catalog_check()
+    except ui.Quit:
+        go_on = False
+    if not go_on:
         lock.release()
         return 1
     try:
@@ -95,32 +88,13 @@ def main() -> int:
 
     try:
         _home()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ui.Quit):
         print()
     finally:
         db.close()
         lock.release()
     print("\n  掰掰。\n")
     return 0
-
-
-def menu_more() -> None:
-    """「更多功能」：v0.9.5 以前的整份主選單。首頁只留「選碟一鍵」，其他都收在這裡。"""
-    while True:
-        choice = ui.ask_menu("更多功能", MAIN_MENU, back_label="回首頁")
-        if choice == "0":
-            return
-        {
-            "disks": menu_disks,
-            "scan": menu_scan,
-            "status": menu_status,
-            "health": menu_health,
-            "report": menu_report,
-            "disputes": menu_disputes,
-            "rules": menu_rules,
-            "env": menu_env,
-            "settings": menu_settings,
-        }[choice]()
 
 
 def _startup_catalog_check() -> bool:
@@ -270,11 +244,6 @@ def _header(ov: list[dict] | None = None, online: int | None = None) -> None:
             print(f"    → {line}")
 
 
-def _menu_no(key: str) -> str:
-    """提示裡的選單位置。這些項目都在首頁的「更多功能」裡面。"""
-    return f"更多功能 → {[k for k, _l in MAIN_MENU].index(key) + 1})"
-
-
 # 「環境檢查」裡要裝的東西。掃描之前就要裝好：規格說一顆碟只插一次，
 # 沒裝的工具讀不到的東西，之後要重插那顆碟才補得回來。
 _NEEDED_TOOLS = (("ffprobe", "ffprobe"), ("ffmpeg", "ffmpeg"), ("exiftool", "ExifTool"),
@@ -300,147 +269,65 @@ def next_steps(ov: list[dict] | None = None, admin: bool | None = None,
     不可以因為提示擋住首頁。
     """
     try:
+        from .pages import WHERE
         if ov is None:
             ov = report.disk_overview()
         active = [d for d in ov if d.get("active")]
         steps: list[str] = []
         miss = missing_tools()
         if miss:
-            steps.append(f"{_menu_no('env')} 環境檢查 —— 還缺 {len(miss)} 樣，掃描前要裝好："
+            steps.append(f"{WHERE['env']} —— 還缺 {len(miss)} 樣，掃描前要裝好："
                          + "、".join(miss))
         backup = load_settings().get("backup") or {}
         if not str(backup.get("second_copy_dir") or "").strip():
-            steps.append(f"{_menu_no('settings')} 設定 → 編目備份的第二份 —— "
-                         "接上一顆外接碟，按數字選它")
+            steps.append(f"{WHERE['backup2']} —— 接上一顆外接碟，按數字選它")
         if not active:
             # v0.9.6：登記、掃描都收進「選碟一鍵」（健檢是選配，不列進建議），不再是三個選單
-            steps.append("接上要整理的碟，在下面的清單打它的編號 —— "
-                         "第一次會請你取個名字，然後直接開始掃")
+            steps.append("接上要整理的硬碟 —— 會自動辨識，第一次會請你取個名字，然後開始掃")
         else:
             unscanned = [d for d in active if d.get("scan_state") != "done"]
             if unscanned:
                 steps.append(f"還有 {len(unscanned)} 顆沒掃完 —— "
-                             "把它接上，在下面的清單打它的編號就會接著掃")
+                             "把它接上，辨識完選「繼續掃描」")
         return steps[:limit]
     except Exception:
         return []
 
 
-# ================================================================ 首頁：選碟一鍵
-# 使用者實測（v0.9.5）：「步驟還是好多，請簡化成首頁選完硬碟一顆按鈕直接檢查是否有
-# 讀取過，有就補測全部不重複檔，沒有就讓我取名直接開始，不要選一堆 Y 跟 N」。
+# ================================================================ 首頁
+# 接上硬碟 → 倒數 → 辨識 → 進到該去的那一頁（home.py）；選單在 pages.py。
 #
-# 首頁列出插著的碟，打編號就走：
-#   認得的碟   → 重新走訪，再只補測「新的／有變動的／上次沒測完的」檔；
-#               測過而且沒變的不重做（walk_disk 的 upsert 只在大小／時間／路徑變了才
-#               把 probe_state 打回 pending，所以這就是 scan(完整掃描) 本來的行為）
-#   沒見過的碟 → 只問名字（Enter = 建議名字），用安全的預設值登記，接著直接掃
-# 池／碟片型式／備註、掃描模式、測速、重設探測狀態……都還在「更多功能」裡。
-#
-# ★ 這條路上不可以有 Y/N，也不可以有選池／選型式／選模式（smoke20 的 F 段用 AST 檢查
-#   _home／_quick_* 裡沒有任何 ask_yes_no／ask_menu／ask_pick／ask_multi／ask_text）。
-#   唯一的例外是「身分對不上的碟」（_quick_suspect → _resolve_one_suspect）：那一題擋的是
+# ★ 建檔加掃描這條路上不可以有 Y/N，也不可以有選池／選型式／選模式（smoke20 用 AST 檢查
+#   _quick_register／_quick_scan）。唯一的例外是「無法確定是哪一顆」：那一題擋的是
 #   「兩顆碟的檔案混進同一個 disk_id」，只有使用者明確說「就是同一顆」才能放行。
-def _plugged_in() -> tuple[list[dict], int]:
-    """首頁要列出來的磁碟區，加上目前在線的磁碟區總數（給標題用）。純查詢，不寫資料庫。
-
-    系統碟（電腦本身）不當成「新碟」列出來：打錯一個編號就會把整顆系統碟登記並開掃。
-    真的要登記它，到「更多功能 → 硬碟管理」。
-    """
-    known, unknown, suspect = disks.match_online(write=False)
-    entries: list[dict] = []
-    for d, v in known:
-        entries.append({"kind": "known" if d["active"] else "inactive",
-                        "vol": v, "disk": d, "why": ""})
-    for d, v, why in suspect:
-        entries.append({"kind": "suspect", "vol": v, "disk": d, "why": why})
-    for v in unknown:
-        if disks.is_system_volume(v):
-            continue
-        entries.append({"kind": "new", "vol": v, "disk": None, "why": ""})
-    entries.sort(key=lambda e: e["vol"].mount.upper())
-    return entries, len(known) + len(unknown) + len(suspect)
-
-
-def _ymd(iso) -> str:
-    s = str(iso or "")
-    try:
-        return f"{int(s[5:7])}/{int(s[8:10])}" if len(s) >= 10 and s[4] == "-" else ""
-    except ValueError:
-        return ""
-
-
-def _known_action(o: dict | None, d) -> str:
-    """認得的碟，打編號會做什麼（一句話）。o = disk_overview() 裡這顆的那一列。"""
-    state = d["scan_state"] or "never"
-    files = int(o["files"]) if o else 0
-    pend = int(o["pending"]) if o else 0
-    if state == "done":
-        when = _ymd(d["scan_completed_at"])
-        head = f"掃過了（{when}，{files:,} 檔）" if when else f"掃過了（{files:,} 檔）"
-        return head + "→ 補測新增與有變動的"
-    if state == "never" and not files:
-        return "還沒掃過 → 開始掃描"
-    if state == "probing":
-        return f"探測到一半（還剩 {pend:,} 檔）→ 接著補測"
-    return f"{scanner.state_label(state)} → 接著掃"
-
-
-def _plug_label(e: dict, ov_by_id: dict) -> str:
-    v, d, kind = e["vol"], e["disk"], e["kind"]
-    if kind == "new":
-        name = (v.label or "").strip() or (v.model or "").strip() or "（沒有標籤）"
-        what = "新碟（第一次見）→ 取名後直接掃"
-    elif kind == "known":
-        name = d["nickname"]
-        what = _known_action(ov_by_id.get(d["disk_id"]), d)
-    elif kind == "suspect":
-        name = f"{d['nickname']}？"
-        what = "⚠ 無法確定，不會自動掃 → 打編號選：同一顆或另一顆"
-    else:  # inactive
-        name = d["nickname"]
-        what = "已停用（打編號看怎麼重新啟用）"
-    return (f"{ui.pad(v.mount, 4)} {ui.pad(ui.clip(ui.printable(name), 20), 20)} "
-            f"{ui.pad(v.filesystem or '?', 6)} "
-            f"{ui.pad(ui.fmt_size(v.capacity_bytes), 9, '>')}  {what}")
+_HOME = None         # 正在跑的首頁。掃完要帶到下一步、選單要偵測接上拔除，都靠它
 
 
 def _home() -> None:
-    """首頁：插著的碟 + 打編號就開始。0 離開；直接按 Enter = 重新偵測。"""
-    while True:
-        try:
-            entries, online = _plugged_in()
-            err = ""
-        except Exception as e:
-            entries, online, err = [], 0, f"{type(e).__name__}: {e}"
-        ov = report.disk_overview()
-        _header(ov, online)
-        by_id = {o["disk_id"]: o for o in ov}
-        ui.section("插著的硬碟 —— 打編號就開始（認得的補測沒測過的檔，新的取名後直接掃）")
-        if err:
-            ui.warn(f"讀不到目前插著的磁碟區（{err}）。")
-        for v in list_unreadable():
-            ui.info(f"{v.mount} " + ("已上鎖：先在檔案總管輸入 BitLocker 密碼解鎖，再按 Enter"
-                                     if v.read_status == "locked"
-                                     else f"無法讀取（錯誤碼 {v.win32_error}）"))
-        if not entries:
-            ui.info("（沒有偵測到可以掃的碟。接上硬碟之後，直接按 Enter 重新偵測。）")
-        for i, e in enumerate(entries, start=1):
-            print(f"    {i}) {_plug_label(e, by_id)}")
-        more = len(entries) + 1
-        print()
-        print(f"    {more}) 更多功能（報表、爭議區、設定、手動編輯硬碟…）")
-        print("    0) 離開")
-        ui.info("（接上或拔掉碟之後，直接按 Enter 重新偵測）")
-        n = ui.ask_number("\n  請選擇編號： ", 0, more, empty=-1)
-        if n is None or n == 0:      # Ctrl+C／輸入結束 = 離開，不可以當成重新偵測
-            return
-        if n == -1:
-            continue
-        if n == more:
-            menu_more()
-            continue
-        _quick_go(entries[n - 1])
+    """首頁。實際的流程在 home.py，這裡只把動作接上去。"""
+    global _HOME
+    from . import home, nav, pages
+
+    def head():
+        _header(online=len(_HOME.online))
+        return ()
+
+    _HOME = home.Home(home.Actions(
+        volumes=list_volumes, unreadable=list_unreadable, header=head,
+        register=_quick_register, register_only=_register_one, reattach=_rebind,
+        confirm_same=_confirm_same, scan=_quick_scan, rescan_full=_full_rescan,
+        identified=disks.identify, can_eject=lambda v: eject.plan(v.mount) is not None,
+        health=_health_volume, export=lambda d: pages.disk_export_page(d["disk_id"]),
+        disk_data=lambda d: pages.disk_data_page(d["disk_id"]), eject=_eject_disk,
+        same_volume=_same_volume, is_system=disks.is_system_volume,
+        disks_page=pages.disks_page, add_page=pages.add_page, other_page=pages.other_page),
+        plugwatch.Watcher())
+    nav.set_reader(_HOME.page_read)
+    try:
+        _HOME.run()
+    finally:
+        nav.set_reader(input)
+        _HOME = None
 
 
 def _same_volume(a: Volume, b: Volume) -> bool:
@@ -465,84 +352,6 @@ def _same_volume(a: Volume, b: Volume) -> bool:
     # 同一個轉接器換了硬碟，序號不會變，分割表才會
     ta, tb = disks.observed(a)["table_id"], disks.observed(b)["table_id"]
     return not (ta and tb and ta != tb)
-
-
-def _still_there(e: dict) -> dict | None:
-    """這一刻再比對一次：首頁列出的那一顆，是不是還插在同一個位置。
-
-    清單可能是幾分鐘前畫的，同一個碟機代號這一刻可能已經換了一顆碟。
-    掃描本身會再確認身分，但「新碟」登記的是這裡拿到的磁碟區資料、
-    「身分對不上」的碟被確認之後改寫的也是這裡拿到的身分——
-    不先確認，就會把別顆碟登記成使用者剛打的名字，或把別顆碟的身分寫進舊登記。
-    回傳最新的 {"vol", "disk", "why"}；變了就回 None。列舉磁碟區失敗會丟例外（由呼叫端說明）。
-    """
-    known, unknown, suspect = disks.match_online()
-    if e["kind"] == "known":
-        for d, v in known:
-            if d["disk_id"] == e["disk"]["disk_id"] and _same_volume(v, e["vol"]):
-                return {"vol": v, "disk": d, "why": ""}
-        return None
-    if e["kind"] == "suspect":
-        for d, v, why in suspect:
-            if d["disk_id"] == e["disk"]["disk_id"] and _same_volume(v, e["vol"]):
-                return {"vol": v, "disk": d, "why": why}
-        return None
-    for v in unknown:
-        if _same_volume(v, e["vol"]) and not disks.is_system_volume(v):
-            return {"vol": v, "disk": None, "why": ""}
-    return None
-
-
-def _quick_go(e: dict) -> None:
-    kind = e["kind"]
-    if kind == "inactive":
-        d = e["disk"]
-        ui.section(f"[{d['disk_id']}] {d['nickname']}   {e['vol'].mount}")
-        ui.warn("這顆碟被你停用了，所以首頁不掃它。")
-        ui.info("要用它：更多功能 → 1) 硬碟管理 → 停用或重新啟用硬碟。")
-        ui.pause()
-        return
-    try:
-        cur = _still_there(e)
-    except Exception as ex:
-        ui.error(f"讀不到目前插著的磁碟區（{type(ex).__name__}: {ex}）。這次不掃。")
-        return
-    if cur is None:
-        ui.warn("插著的碟剛才變了（拔掉了，或換了一顆）。請看一下新的清單再選。")
-        return
-    if kind == "suspect":
-        _quick_suspect(cur)
-    elif kind == "new":
-        d = _quick_register(cur["vol"])
-        if d is None:
-            return
-        _quick_scan(d, cur["vol"])
-    else:
-        _quick_scan(cur["disk"], cur["vol"])
-
-
-def _quick_suspect(e: dict) -> None:
-    d, v = e["disk"], e["vol"]
-    ui.section(f"{v.mount} 跟「{d['nickname']}」的紀錄對不上")
-    ui.warn("為了不讓兩顆碟的檔案混進同一份編目，這顆不會自動掃描。")
-    choice = _resolve_one_suspect(d, v, e["why"])
-    if choice == "new":
-        # 選的時間可能很久：登記之前再確認一次插著的還是剛才那一顆
-        try:
-            cur = _still_there({"kind": "suspect", "disk": d, "vol": v})
-        except Exception as ex:
-            ui.error(f"讀不到目前插著的磁碟區（{type(ex).__name__}: {ex}）。這次不掃。")
-            return
-        if cur is None:
-            ui.warn("插著的碟剛才變了（拔掉了，或換了一顆）。請看一下新的清單再選。")
-            return
-        new = _quick_register(cur["vol"])
-        if new is not None:
-            _quick_scan(new, cur["vol"])
-        return
-    if choice:
-        ui.info("回到首頁，再打一次它的編號就會開始掃。")
-    ui.pause()
 
 
 def _quick_register(v: Volume):
@@ -571,27 +380,23 @@ def _quick_register(v: Volume):
     d = disks.get_disk(did)
     ui.ok(f"已登記 [{did}] {nickname}（{v.filesystem or '未知FS'}，"
           f"{ui.fmt_size(v.capacity_bytes)}，歸「{disks.POOLS[pool]}」）")
-    ui.info("池、碟片型式、備註要改：更多功能 → 1) 硬碟管理 → 編輯硬碟資料。")
+    ui.info("分類、碟片型式、備註要改：已建檔的硬碟 → 選這顆 → 硬碟資料。")
     if not (d["volume_guid"] or "") and not (d["table_id"] or ""):
         ui.warn("這次讀不到磁碟區 GUID，也讀不到分割表。")
         ui.info("這顆碟之後只能靠卷序號認，而卷序號擋不住克隆碟；下次插上讀得到時會再問你一次。")
-    return d
+    _adopt_health(did, v)
+    return disks.get_disk(did)
 
 
-def _scan_has_news(res: dict) -> bool:
-    """這趟結果裡有沒有使用者該看一眼的事（有的話掃完停一下，沒有就直接回首頁）。"""
-    w, p = res.get("walk") or {}, res.get("probe") or {}
-    return bool(w.get("bad_rows") or w.get("dir_errors") or w.get("gone")
-                or p.get("partial") or p.get("silent_changes") or p.get("failed"))
+def _quick_scan(d, v: Volume) -> dict | None:
+    """一鍵：重新走訪 → 補測沒測過的檔 → 存清單檔。全程不問 Y/N。
 
-
-def _quick_scan(d, v: Volume) -> None:
-    """一鍵：重新走訪 → 補測沒測過的檔 → 存快照。全程不問 Y/N。"""
+    回傳掃描結果；出錯（已經說明過）回 None。接下來要做什麼由呼叫端帶。"""
     did = d["disk_id"]
     st = disks.disk_stats(did)
     ui.section(f"掃描 [{did}] {d['nickname']}   {v.mount}")
     if st["files"]:
-        when = _ymd(d["scan_completed_at"])
+        when = arrive.scan_date(d["scan_completed_at"])
         ui.info(f"上次已經編目 {st['files']:,} 檔" + (f"（{when} 掃完）" if when else "")
                 + f"。這次重新走訪一遍，只補測新增、有變動、上次沒測完的檔；"
                   "測過而且沒變的不重做。")
@@ -606,99 +411,131 @@ def _quick_scan(d, v: Volume) -> None:
     missing = [k for k in ("ffprobe", "exiftool", "sevenzip") if not tools.have(k)]
     if missing:
         ui.warn("這些工具沒找到，對應的 metadata 這次會缺：" + "、".join(missing))
-        ui.info("（可以先掃；裝好之後再選這顆碟一次，缺的會自動補測。）")
+        ui.info("（可以先掃；裝好之後再更新掃描一次，缺的會自動補測。）")
 
     ui.info("")
-    ui.info("掃描期間隨時可以按 Ctrl+C 中斷，進度會保存，下次選同一顆就接著跑。")
+    ui.info("掃描期間隨時可以按 Q 或 Ctrl+C 停止，進度會保存，下次會接著跑。")
     ui.info("請不要在掃描中拔碟。")
 
     t0 = time.time()
     try:
         res = scanner.scan(did, v.mount, do_walk=True, do_probe=True,
-                           retry_partial=True)
+                           retry_partial=True, on_tick=_scan_tick(v))
     except Exception as ex:
         ui.error(f"掃描出錯：{ex}")
         ui.pause()
-        return
+        return None
     _print_scan_result(res, time.time() - t0)
 
     d2 = disks.get_disk(did)
     if d2 and policy.disk_is_scan_trusted(d2)[0]:
         ui.ok("這顆碟掃完了。")
         try:
-            ui.ok(f"快照：{report.export_disk_snapshot(did)}")
+            ui.ok(f"清單檔：{report.export_disk_snapshot(did)}")
         except Exception as ex:
-            ui.warn(f"快照沒存成（編目不受影響）：{ex}")
-        if _offer_eject(v, res):
-            return
-        if (v.filesystem or "").upper() in ("EXFAT", "FAT32", "FAT"):
-            ui.info("要拔碟的話，請用 Windows 的「安全移除硬體」。")
-        else:
-            ui.info("碟可以拔了。")
-        if _scan_has_news(res):
-            ui.pause()
+            ui.warn(f"清單檔沒存成（編目不受影響）：{ex}")
     else:
-        ui.warn("還沒掃完。下次在首頁選同一顆會接著跑。")
-        if not _offer_eject(v, res):
+        ui.warn("還沒掃完。下次接上會接著跑。")
+    return res
+
+
+def _scan_tick(v: Volume):
+    """掃描中看有沒有按 Q、有沒有接上別顆。不是主控台時沒有（回 None）。"""
+    watch = scanwatch.for_console(v.mount)
+    return watch.tick if watch is not None else None
+
+
+def _after_scan(disk_id: int, v: Volume, res: dict | None) -> None:
+    """掃完帶到下一步。沒有首頁在跑（測試、直接呼叫）就只停一下。"""
+    if res is not None and _HOME is not None:
+        _HOME.after_scan(disk_id, v, res)
+    elif res is not None:
+        ui.pause()
+
+
+def _scan_then_next(d, v: Volume) -> None:
+    _after_scan(d["disk_id"], v, _quick_scan(d, v))
+
+
+def _full_rescan(d, v: Volume) -> dict | None:
+    """完整重掃：先把舊清單整份封存（不刪），成功了才掃。"""
+    n = disks.disk_stats(d["disk_id"])["files"]
+    if n:
+        ui.info(f"舊的檔案清單（{n:,} 筆）會整份搬到一筆「封存」的登記底下，一筆都不刪。")
+        ui.info("然後從頭掃一次。時間跟第一次掃描差不多。")
+        if not ui.ask_yes_no("要完整重掃嗎？", default=False):
+            return None
+        try:
+            new_id, moved = disks.archive_catalog(d["disk_id"])
+        except disks.BackupFailed as e:
+            ui.error(str(e))
+            ui.info("舊清單沒有動，也沒有開始掃。先解決備份的問題（通常是空間不夠）。")
             ui.pause()
+            return None
+        ui.ok(f"已把 {moved:,} 筆舊清單封存到 [{new_id}]。")
+        scanner.refresh_disputes()
+    return _quick_scan(disks.get_disk(d["disk_id"]), v)
 
 
-def _offer_eject(v: Volume, res: dict) -> bool:
-    """掃描結束後問要不要安全退出。回傳 True = 已經退出（或試過），畫面也停過了。
+def _scan_all() -> None:
+    known = [(d, v) for d, v in disks.match_online()[0] if d["active"]]
+    if not known:
+        ui.warn("現在沒有接上已建檔的硬碟。")
+        ui.pause()
+        return
+    ui.info("會依序掃描：" + "、".join(d["nickname"] for d, _v in known))
+    if not ui.ask_yes_no("開始？", default=False):
+        return
+    results = []
+    for d, v in known:
+        res = _quick_scan(d, v)
+        now = disks.get_disk(d["disk_id"])
+        results.append([d["nickname"], "沒有成功" if res is None
+                        else scanner.state_label(now["scan_state"])])
+        if res and any((res.get(k) or {}).get("status") == "interrupted"
+                       for k in ("walk", "probe")):
+            break       # 使用者自己停的：後面幾顆也不要接著跑
+    results += [[d["nickname"], "沒有掃"] for d, _v in known[len(results):]]
+    ui.section("這次的結果")
+    ui.table(["硬碟", "結果"], results)
+    ui.pause()
 
-    只有確定是外接的碟才問（eject.plan）。碟出事（拔掉、換碟、認不出）之後不碰掛載點，
-    所以連查都不查。Enter 與 Ctrl+C 都是「否」。
-    """
-    if any((res.get(k) or {}).get("status") in scanner.DISK_FAULT_STATES
-           for k in ("walk", "probe")):
-        return False
+
+def _eject_disk(v: Volume) -> bool:
+    """安全退出。回傳 True = 已經退出。只退確定是外接的（eject.plan）。"""
     target = eject.plan(v.mount)
     if target is None:
+        ui.warn("這顆不能從這裡退出，請用右下角的「安全移除硬體」。")
+        ui.pause()
         return False
     others = [x for x in target.letters if x.upper() != v.mount[:2].upper()]
     if others:
         ui.info(f"同一個裝置上還有 {'、'.join(others)}，會一起退出。")
-    if not ui.ask_yes_no(f"要安全退出這顆碟（{v.mount}）嗎？", default=False):
-        return False
-    # 回答之前可能放了很久：同一個代號這一刻還是不是剛掃的那一顆
+        if not ui.ask_yes_no("要一起退出嗎？", default=False):
+            return False
     ui.info("退出中…")
+    # 停在選單的時候可能放了很久：同一個代號這一刻還是不是剛掃的那一顆
     if not any(_same_volume(now, v) for now in list_volumes()):
         ui.warn("插著的碟剛才變了（拔掉了，或換了一顆），沒有做任何動作。")
+        ui.pause()
+        return False
+    done, why = eject.eject(target)
+    if done:
+        ui.ok("已安全退出，現在可以拔了。")
     else:
-        done, why = eject.eject(target)
-        if done:
-            ui.ok("已安全退出，現在可以拔了。")
-        else:
-            ui.warn(f"沒有退出：{why}。")
-            ui.info("先別拔。關掉開著這顆碟的視窗或程式，再用右下角的「安全移除硬體」。")
+        ui.warn(f"沒有退出：{why}。")
+        ui.info("先別拔。關掉開著這顆碟的視窗或程式，再試一次，"
+                "或用右下角的「安全移除硬體」。")
     ui.pause()
-    return True
+    return done
 
 
 # ================================================================ 硬碟管理
-def menu_disks() -> None:
-    while True:
-        _show_disk_table()
-        c = ui.ask_menu("硬碟管理", [
-            ("detect", "偵測目前在線的碟並登記"),
-            ("manual", "手動新增一顆碟（現在沒插也可以先登記）"),
-            ("edit", "編輯硬碟資料（暱稱／池／碟型／備註）"),
-            ("rebind", "重新綁定（格式化後序號變了，接回原登記）"),
-            ("remove", "停用或重新啟用硬碟（沒有刪除）"),
-            ("refresh", "重新讀取容量與剩餘空間"),
-        ])
-        if c == "0":
-            return
-        {"detect": _detect_and_register, "manual": _manual_add,
-         "edit": _edit_disk, "rebind": _rebind, "remove": _remove_disk,
-         "refresh": _refresh_capacity}[c]()
-
-
 def _show_disk_table() -> None:
     ov = report.disk_overview()
     if not ov:
         ui.section("已登記硬碟")
-        ui.info("（還沒登記任何硬碟。選「偵測目前在線的碟並登記」開始。）")
+        ui.info("（還沒有建檔的硬碟。接上硬碟就會自動辨識。）")
         return
     ui.section("已登記硬碟")
     rows = []
@@ -727,7 +564,7 @@ def _show_disk_table() -> None:
     _online_warn()
     if bad_ids:
         ui.warn("有碟顯示「⚠身分不符」：插著的硬碟像它，但沒辦法確定。")
-        ui.info("回首頁打它的編號，可以選「是同一顆」或「是另一顆」。")
+        ui.info("在首頁辨識它，可以選「是同一顆」或「是新的硬碟」。")
 
 
 _ONLINE_CACHE: dict = {"at": 0.0, "val": None, "err": ""}
@@ -782,7 +619,7 @@ def _detect_and_register() -> None:
         ui.info("")
         ui.info("常見原因：這是用磁碟複製工具做的克隆碟（序號會跟來源一樣），")
         ui.info("或兩顆 exFAT 碟在很接近的時間被格式化而撞號。")
-        ui.info("請用「重新綁定」明確指定它是哪一顆，或當成新碟登記。")
+        ui.info("請明確指定它是哪一顆，或當成新的硬碟建檔。")
         _resolve_suspects(suspect)
     if not unknown:
         ui.ok("沒有未登記的磁碟區。")
@@ -847,6 +684,7 @@ def _register_one(v: Volume) -> None:
         ui.warn("這次讀不到磁碟區 GUID，也讀不到分割表。")
         ui.info("這顆碟之後只能靠卷序號認，而卷序號擋不住克隆碟。")
         ui.info("下次插上時如果讀到了，會再問你一次是不是同一顆。")
+    _adopt_health(did, v)
 
 
 def _confirm_media_pool(pool: str) -> str:
@@ -878,7 +716,7 @@ def _confirm_media_pool(pool: str) -> str:
 
 def _manual_add() -> None:
     ui.section("手動新增硬碟")
-    ui.info("用於現在沒插、但要納入規劃的碟。之後插上時用「重新綁定」接起來。")
+    ui.info("用於現在沒插、但要納入規劃的碟。之後接上時選「接回原有建檔」。")
     nickname = ui.ask_text("暱稱")
     if disks.get_by_nickname(nickname) is not None:
         ui.error("名字重複。")
@@ -932,78 +770,69 @@ def _pick_disk(prompt: str = "選一顆碟", active_only: bool = True):
     return rows[i] if i >= 0 else None
 
 
-def _edit_disk() -> None:
-    d = _pick_disk("要編輯哪一顆？", active_only=False)
-    if d is None:
+def _edit_name(disk_id: int) -> None:
+    d = disks.get_disk(disk_id)
+    n = ui.ask_text("新名稱", default=d["nickname"])
+    if n != d["nickname"] and disks.get_by_nickname(n) is not None:
+        ui.error("名字重複。")
         return
-    while True:
-        ui.section(f"編輯 [{d['disk_id']}] {d['nickname']}")
-        ui.table(["欄位", "目前值"], [
-            ["暱稱", d["nickname"]],
-            ["池", disks.POOLS.get(d["pool"], d["pool"])],
-            ["碟片型式", d["media_type"]],
-            ["隨身碟", "是" if d["is_portable"] else "否"],
-            ["檔案系統", d["filesystem"] or "未知"],
-            ["容量", ui.fmt_size(d["capacity_bytes"])],
-            ["備註", d["notes"] or ""],
-        ])
-        c = ui.ask_menu("要改什麼？", [
-            ("nickname", "暱稱"), ("pool", "池"), ("media", "碟片型式"),
-            ("portable", "是否隨身碟"), ("notes", "備註"),
-        ])
-        if c == "0":
-            return
-        if c == "nickname":
-            n = ui.ask_text("新暱稱", default=d["nickname"])
-            if n != d["nickname"] and disks.get_by_nickname(n) is not None:
-                ui.error("名字重複。")
-            else:
-                disks.update_disk(d["disk_id"], nickname=n)
-        elif c == "pool":
-            keys = list(disks.POOLS.keys())
-            i = ui.ask_pick("歸哪一池？", [disks.POOLS[k] for k in keys])
-            if i >= 0:
-                newpool = _confirm_media_pool(keys[i])
-                # 改成媒體池之後，**既有的編目不會自動變成可再取得**
-                # （走訪只填 NULL 的列），所以要講清楚要重掃才會生效；
-                # 反過來從媒體池改走，已經標成可再取得的列也不會自動收回。
-                st = disks.disk_stats(d["disk_id"])
-                old_pool = d["pool"]
-                if st["files"] and newpool != old_pool:
-                    rep = db.scalar(
-                        "SELECT COUNT(*) FROM file WHERE disk_id=? AND"
-                        " replaceable=1", (d["disk_id"],), 0)
-                    if newpool == "media":
-                        ui.info(f"這顆碟已經有 {st['files']:,} 筆編目。改成媒體池"
-                                "之後，**既有的列不會自動變成「可再取得」**")
-                        ui.info("（走訪只填未判定的列）。要讓它生效請重新走訪一次。")
-                    elif old_pool == "media" and rep:
-                        ui.warn(f"這顆碟有 {rep:,} 筆已經被標成「可再取得」，"
-                                "改池**不會**自動收回。")
-                        if ui.ask_yes_no(
-                                "要把它們改回「未判定」（＝當成不可再生，安全的那邊）嗎？",
-                                default=True, cancel=True):
-                            db.execute(
-                                "UPDATE file SET replaceable=NULL,"
-                                " replaceable_why=NULL, replaceable_at=NULL"
-                                " WHERE disk_id=? AND replaceable=1",
-                                (d["disk_id"],))
-                            ui.ok(f"已把 {rep:,} 筆改回未判定。")
-                disks.update_disk(d["disk_id"], pool=newpool)
-                d = disks.get_disk(d["disk_id"])
-        elif c == "media":
-            i = ui.ask_pick("碟片型式？", disks.MEDIA_TYPES)
-            if i >= 0:
-                disks.update_disk(d["disk_id"], media_type=disks.MEDIA_TYPES[i])
-        elif c == "portable":
-            v = ui.ask_yes_no("是隨身碟嗎？", default=bool(d["is_portable"]),
-                              cancel=bool(d["is_portable"]))
-            disks.update_disk(d["disk_id"], is_portable=1 if v else 0)
-        elif c == "notes":
-            n = ui.ask_text("備註", default=d["notes"] or "", allow_empty=True)
-            disks.update_disk(d["disk_id"], notes=n)
-        d = disks.get_disk(d["disk_id"])
+    disks.update_disk(disk_id, nickname=n)
+    ui.ok("已更新。")
+
+
+def _edit_notes(disk_id: int) -> None:
+    n = ui.ask_text("備註", default=disks.get_disk(disk_id)["notes"] or "", allow_empty=True)
+    disks.update_disk(disk_id, notes=n)
+    ui.ok("已更新。")
+
+
+def _edit_pool(disk_id: int) -> None:
+    d = disks.get_disk(disk_id)
+    keys = list(disks.POOLS.keys())
+    i = ui.ask_pick("歸哪一池？", [disks.POOLS[k] for k in keys])
+    if i >= 0:
+        newpool = _confirm_media_pool(keys[i])
+        # 改成媒體池之後，**既有的編目不會自動變成可再取得**
+        # （走訪只填 NULL 的列），所以要講清楚要重掃才會生效；
+        # 反過來從媒體池改走，已經標成可再取得的列也不會自動收回。
+        st = disks.disk_stats(d["disk_id"])
+        old_pool = d["pool"]
+        if st["files"] and newpool != old_pool:
+            rep = db.scalar(
+                "SELECT COUNT(*) FROM file WHERE disk_id=? AND"
+                " replaceable=1", (d["disk_id"],), 0)
+            if newpool == "media":
+                ui.info(f"這顆碟已經有 {st['files']:,} 筆編目。改成媒體池"
+                        "之後，**既有的列不會自動變成「可再取得」**")
+                ui.info("（走訪只填未判定的列）。要讓它生效請重新走訪一次。")
+            elif old_pool == "media" and rep:
+                ui.warn(f"這顆碟有 {rep:,} 筆已經被標成「可再取得」，"
+                        "改池**不會**自動收回。")
+                if ui.ask_yes_no(
+                        "要把它們改回「未判定」（＝當成不可再生，安全的那邊）嗎？",
+                        default=True, cancel=True):
+                    db.execute(
+                        "UPDATE file SET replaceable=NULL,"
+                        " replaceable_why=NULL, replaceable_at=NULL"
+                        " WHERE disk_id=? AND replaceable=1",
+                        (d["disk_id"],))
+                    ui.ok(f"已把 {rep:,} 筆改回未判定。")
+        disks.update_disk(d["disk_id"], pool=newpool)
         ui.ok("已更新。")
+
+
+def _edit_media(disk_id: int) -> None:
+    i = ui.ask_pick("碟片型式？", disks.MEDIA_TYPES)
+    if i >= 0:
+        disks.update_disk(disk_id, media_type=disks.MEDIA_TYPES[i])
+        ui.ok("已更新。")
+
+
+def _edit_portable(disk_id: int) -> None:
+    now = bool(disks.get_disk(disk_id)["is_portable"])
+    v = ui.ask_yes_no("是隨身碟嗎？", default=now, cancel=now)
+    disks.update_disk(disk_id, is_portable=1 if v else 0)
+    ui.ok("已更新。")
 
 
 def _resolve_suspects(suspect) -> None:
@@ -1016,6 +845,25 @@ def _resolve_suspects(suspect) -> None:
         d, v, why = suspect[i]
         if _resolve_one_suspect(d, v, why) == "new":
             _register_one(v)
+
+
+def _confirm_same(d, v: Volume) -> bool:
+    """使用者說「就是同一顆」之後，把登記接到現在讀到的身分。"""
+    # 要用 rebind() 不是 touch_seen()。touch_seen 只更新容量／標籤，
+    # 不動 volume_guid——所以「確認過」的碟下一次還是會被
+    # identity_conflict() 擋成「身分不符」，使用者會覺得按了沒用。
+    if disks.rebind(d["disk_id"], v):
+        ui.ok("已更新這顆碟的識別資料。")
+    else:
+        ui.warn("已更新，但這次讀不到磁碟區 GUID 也讀不到分割表。")
+        ui.info("這顆碟之後只能靠卷序號認，而卷序號擋不住克隆碟。")
+        ui.info("下次插上時如果讀到了，會再問你一次是不是同一顆。")
+    st = disks.disk_stats(d["disk_id"])
+    if st["files"]:
+        ui.warn(f"這顆碟還有 {st['files']:,} 筆舊編目。")
+        ui.info("如果它被格式化過，舊編目已經不對應實體內容，")
+        ui.info("請到「已建檔的硬碟 → 選這顆 → 更新掃描 → 完整重掃」（舊清單會封存，不會刪）。")
+    return True
 
 
 def _resolve_one_suspect(d, v: Volume, why: str):
@@ -1037,22 +885,8 @@ def _resolve_one_suspect(d, v: Volume, why: str):
     if c == "new":
         return "new"
     if c == "same":
-        # 要用 rebind() 不是 touch_seen()。touch_seen 只更新容量／標籤，
-        # 不動 volume_guid——所以「確認過」的碟下一次還是會被
-        # identity_conflict() 擋成「身分不符」，使用者會覺得按了沒用。
-        if disks.rebind(d["disk_id"], v):
-            ui.ok("已更新這顆碟的識別資料。")
-        else:
-            ui.warn("已更新，但這次讀不到磁碟區 GUID 也讀不到分割表。")
-            ui.info("這顆碟之後只能靠卷序號認，而卷序號擋不住克隆碟。")
-            ui.info("下次插上時如果讀到了，會再問你一次是不是同一顆。")
-        st = disks.disk_stats(d["disk_id"])
-        if st["files"]:
-            ui.warn(f"這顆碟還有 {st['files']:,} 筆舊編目。")
-            ui.info("如果它被格式化過，舊編目已經不對應實體內容，")
-            ui.info("建議到「重新綁定」那裡封存（整份搬走、不刪，登記會保留）。")
-        return True
-    ui.info("保持原狀。這顆碟不會被當成已登記，掃描選單裡會顯示離線。")
+        return _confirm_same(d, v)
+    ui.info("保持原狀。這顆碟不會被當成已建檔。")
     return False
 
 
@@ -1066,20 +900,22 @@ def _compare_table(d, v: Volume) -> None:
                    ui.clip(str(r["actual"] or "讀不到"), 24), r["result"]] for r in rows])
 
 
-def _rebind() -> None:
-    _known, unknown, _suspect = disks.match_online()
-    if not unknown:
-        ui.info("目前在線的磁碟區都已經有登記了，不需要重新綁定。")
-        ui.pause()
-        return
-    i = ui.ask_pick("哪一個磁碟區要接回既有登記？",
-                    [v.describe() for v in unknown])
-    if i < 0:
-        return
-    v = unknown[i]
+def _rebind(v: Volume | None = None) -> None:
+    """接回原有建檔。v 有給就是這一顆，不再問。"""
+    if v is None:
+        _known, unknown, _suspect = disks.match_online()
+        if not unknown:
+            ui.info("目前在線的磁碟區都已經建檔了，不需要接回。")
+            ui.pause()
+            return
+        i = ui.ask_pick("哪一個磁碟區要接回既有登記？",
+                        [x.describe() for x in unknown])
+        if i < 0:
+            return
+        v = unknown[i]
     cands = disks.rebind_candidates(v)
     if not cands:
-        ui.warn("找不到容量相近又離線的登記碟。可能要用「偵測並登記」當新碟。")
+        ui.warn("找不到容量相近又離線的登記碟。這顆可能是新的硬碟，請用「新增並掃描」。")
         ui.pause()
         return
     labels = [f"[{d['disk_id']}] {d['nickname']}  "
@@ -1107,7 +943,7 @@ def _rebind() -> None:
         ui.warn("格式化不會改分割表——這很可能是**另一顆碟**。")
         ui.info("只有一種情況是正常的：這顆碟整顆重新分割過。")
         if not ui.ask_yes_no("你確定是同一顆碟、只是重新分割過嗎？", default=False):
-            ui.info("好，不綁定。如果它是另一顆碟，請用「偵測並登記」當新碟登記。")
+            ui.info("好，不綁定。如果它是另一顆硬碟，請用「新增並掃描」。")
             ui.pause()
             return
     if not ui.ask_yes_no("確定？", default=False):
@@ -1139,33 +975,24 @@ def _rebind() -> None:
     ui.pause()
 
 
-def _remove_disk() -> None:
+def _toggle_disk(disk_id: int) -> None:
     """停用／重新啟用。**沒有刪除。**
 
     使用者的原則：所有動作都是移動和複製，沒有刪除鍵。
-    以前這裡有「完全刪除（連編目資料一起清掉，不可復原）」——
-    那是整套系統唯一一個會把紀錄永久清掉的按鈕，已經拿掉。
     停用的碟整份編目都留著，只是不列入規劃；隨時可以重新啟用。
     """
-    d = _pick_disk("要停用／重新啟用哪一顆？", active_only=False)
-    if d is None:
-        return
-    st = disks.disk_stats(d["disk_id"])
-    ui.info(f"[{d['disk_id']}] {d['nickname']}：已編目 {st['files']:,} 個檔案。")
-    opts = []
+    d = disks.get_disk(disk_id)
+    files = disks.disk_stats(disk_id)["files"]
     if d["active"]:
-        opts.append(("deact", "停用（編目整份保留，只是不再列入規劃；隨時可以重新啟用）"))
-    else:
-        opts.append(("react", "重新啟用"))
-    c = ui.ask_menu("要做什麼？", opts)
-    if c == "deact":
-        disks.deactivate(d["disk_id"])
+        ui.info(f"「{d['nickname']}」已編目 {files:,} 個檔案。停用後編目整份保留，"
+                "只是不再列入規劃，隨時可以重新啟用。")
+        if not ui.ask_yes_no("要停用嗎？", default=False):
+            return
+        disks.deactivate(disk_id)
         ui.ok("已停用。編目一筆都沒有動。")
-    elif c == "react":
-        disks.reactivate(d["disk_id"])
-        ui.ok("已重新啟用。")
     else:
-        return
+        disks.reactivate(disk_id)
+        ui.ok("已重新啟用。")
     ui.pause()
 
 
@@ -1173,56 +1000,11 @@ def _refresh_capacity() -> None:
     known, _unknown, _suspect = disks.match_online()
     for d, v in known:
         disks.touch_seen(d["disk_id"], v)
-    ui.ok(f"已更新 {len(known)} 顆在線碟的容量資訊。")
-    ui.pause()
 
 
 # ================================================================ 掃描
-def menu_scan() -> None:
-    while True:
-        rows = disks.list_disks()
-        if not rows:
-            ui.warn("還沒登記任何硬碟，請先到「硬碟管理」登記。")
-            ui.pause()
-            return
-
-        # ★ 這裡一定要走 match_online()，不可以自己用 volume_serial 配。
-        #   舊版是 {v.serial: v} 直接查表，等於整條掃描路徑繞過了
-        #   GUID／實體碟序號比對與容量標籤衝突檢查——克隆碟或 exFAT 撞號
-        #   會被當成「就是這顆」直接開掃，檔案寫進錯的 disk_id。
-        known, _unknown, suspect = disks.match_online()
-        by_id = {d["disk_id"]: v for d, v in known}
-        bad = {d["disk_id"]: why for d, _v, why in suspect}
-
-        labels, targets = [], []
-        for d in rows:
-            v = by_id.get(d["disk_id"])
-            st = disks.disk_stats(d["disk_id"])
-            state = (f"待探測 {st['pending']:,}" if d["scan_state"] == "probing"
-                     else scanner.state_label(d["scan_state"]))
-            mark = "●" if v else ("⚠身分不符" if d["disk_id"] in bad else "○離線")
-            labels.append(f"{mark} [{d['disk_id']}] {ui.pad(d['nickname'], 20)} "
-                          f"{ui.pad(d['filesystem'] or '?', 6)} {state}")
-            targets.append((d, v))
-
-        i = ui.ask_pick("要掃哪一顆碟？（● = 現在插著）", labels)
-        if i < 0:
-            return
-        d, v = targets[i]
-        if v is None:
-            why = bad.get(d["disk_id"])
-            if why:
-                ui.error(f"{d['nickname']} 的身分對不上，不能掃：{why}")
-                ui.info("要嘛這是另一顆碟（請用「偵測並登記」當新碟登記），"
-                        "要嘛原碟被格式化過（請用「重新綁定」）。")
-            else:
-                ui.error(f"{d['nickname']} 現在沒插上。請接上後回到這個選單。")
-            ui.pause()
-            continue
-        _scan_one(d, v)
-
-
-def _scan_one(d, v: Volume) -> None:
+def _scan_mode(d, v: Volume, mode: str) -> None:
+    """分段掃描。mode = "walk"（只走訪目錄）或 "probe"（只補探測）。"""
     st = disks.disk_stats(d["disk_id"])
     ui.section(f"掃描 [{d['disk_id']}] {d['nickname']}   {v.mount}")
     ui.table(["項目", "值"], [
@@ -1242,40 +1024,8 @@ def _scan_one(d, v: Volume) -> None:
         ui.warn("這些工具沒找到，對應的 metadata 會缺：" + "、".join(missing))
         ui.info("（可以先掃，之後裝好再選「只補探測」重跑；不必重新走訪。）")
 
-    c = ui.ask_menu("怎麼掃？", [
-        ("full", "完整掃描（走訪 + 探測）← 一般選這個"),
-        ("walk", "只走訪目錄（快，先知道有多少檔案）"),
-        ("probe", "只補探測（已走訪過的檔案繼續做重活）"),
-        ("test", "測速：只探測 20 個檔案，看要跑多久"),
-        ("reprobe", "重設探測狀態（裝了新工具想重跑、或想確認內容沒被偷換）"),
-    ])
-    if c == "0":
-        return
-
-    if c == "reprobe":
-        # 已標記消失的列不要重設——那些檔案碟上已經沒有了，
-        # 重設只會讓補探測去讀不存在的路徑，然後把它們全部灌成 failed，
-        # 碟的狀態就再也回不到 done。
-        n = db.scalar("SELECT COUNT(*) FROM file WHERE disk_id=?"
-                      " AND missing_since IS NULL", (d["disk_id"],), 0)
-        if ui.ask_yes_no(f"把 {n:,} 個檔案全部標回待探測？（不用重新走訪目錄）",
-                         default=False):
-            db.execute("UPDATE file SET probe_state='pending' WHERE disk_id=?"
-                       " AND missing_since IS NULL",
-                       (d["disk_id"],))
-            disks.update_disk(d["disk_id"], scan_state="probing")
-            ui.ok("已重設。回到這個選單選「只補探測」開始跑。")
-            ui.info("重算出來的雜湊跟上次不一樣的檔案（大小與修改時間都沒變、")
-            ui.info("內容卻換了），舊的紀錄會先存起來、不會被蓋掉，結果畫面會告訴你有幾個。")
-        ui.pause()
-        return
-
-    if c == "test":
-        _speed_test(d, v)
-        return
-
     ui.info("")
-    ui.info("掃描期間隨時可以按 Ctrl+C 中斷，進度會保存，下次接著跑。")
+    ui.info("掃描期間隨時可以按 Q 或 Ctrl+C 停止，進度會保存，下次接著跑。")
     ui.info("請不要在掃描中拔碟。")
     if not ui.ask_yes_no("開始？", default=True):
         return
@@ -1283,12 +1033,13 @@ def _scan_one(d, v: Volume) -> None:
     t0 = time.time()
     try:
         res = scanner.scan(d["disk_id"], v.mount,
-                           do_walk=(c in ("full", "walk")),
-                           do_probe=(c in ("full", "probe")),
-                           # 「只補探測」與「完整掃描」要把上次 metadata 缺的
+                           do_walk=(mode == "walk"),
+                           do_probe=(mode == "probe"),
+                           # 「只補探測」要把上次 metadata 缺的
                            # 檔案一起重試（裝了新工具就補得回來）。
                            # 測速那條路不開——見 probe_disk 的說明。
-                           retry_partial=(c in ("full", "probe")))
+                           retry_partial=(mode == "probe"),
+                           on_tick=_scan_tick(v))
     except Exception as e:
         ui.error(f"掃描出錯：{e}")
         ui.pause()
@@ -1302,14 +1053,31 @@ def _scan_one(d, v: Volume) -> None:
     # 而這裡正是第二份。以後改判準（例如要求 partial 也清掉）只改一個地方。
     if d2 and policy.disk_is_scan_trusted(d2)[0]:
         ui.ok("這顆碟掃完了。")
-        if ui.ask_yes_no("要立刻輸出這顆碟的快照檔嗎？（規格要求每顆掃完就存）",
+        if ui.ask_yes_no("要立刻輸出這顆碟的清單檔嗎？（規格要求每顆掃完就存）",
                          default=True):
             p = report.export_disk_snapshot(d["disk_id"])
-            ui.ok(f"快照：{p}")
+            ui.ok(f"清單檔：{p}")
     else:
         ui.warn("還沒掃完。下次插上再選同一顆會接著跑。")
-    if not _offer_eject(v, res):
-        ui.pause()
+    _after_scan(d["disk_id"], v, res)
+
+
+def _reprobe(d) -> None:
+    # 已標記消失的列不要重設——那些檔案碟上已經沒有了，
+    # 重設只會讓補探測去讀不存在的路徑，然後把它們全部灌成 failed，
+    # 碟的狀態就再也回不到 done。
+    n = db.scalar("SELECT COUNT(*) FROM file WHERE disk_id=?"
+                  " AND missing_since IS NULL", (d["disk_id"],), 0)
+    if ui.ask_yes_no(f"把 {n:,} 個檔案全部標回待探測？（不用重新走訪目錄）",
+                     default=False):
+        db.execute("UPDATE file SET probe_state='pending' WHERE disk_id=?"
+                   " AND missing_since IS NULL",
+                   (d["disk_id"],))
+        disks.update_disk(d["disk_id"], scan_state="probing")
+        ui.ok("已重設。接著選「分段掃描 → 只補探測」開始跑。")
+        ui.info("重算出來的雜湊跟上次不一樣的檔案（大小與修改時間都沒變、")
+        ui.info("內容卻換了），舊的紀錄會先存起來、不會被蓋掉，結果畫面會告訴你有幾個。")
+    ui.pause()
 
 
 def _print_scan_result(res: dict, elapsed: float) -> None:
@@ -1340,7 +1108,7 @@ def _print_scan_result(res: dict, elapsed: float) -> None:
         if p.get("partial"):
             ui.warn(f"其中 {p['partial']:,} 個檔案只探測了一半"
                     "（多半是外部工具沒裝或掛掉）。")
-            ui.info("    這些檔案標成 partial，工具修好後再掃一次（首頁選這顆碟，"
+            ui.info("    這些檔案標成 partial，工具修好後再掃一次（「更新掃描」"
                     "或「只補探測」）會自動重跑，")
             ui.info("    不需要重新走訪目錄。")
         if p.get("silent_changes"):
@@ -1412,7 +1180,7 @@ def _speed_test(d, v: Volume) -> None:
         ["推估整顆碟", ui.fmt_duration(per * pending) + f"（剩 {pending:,} 檔）"],
     ])
     if per > 1.5:
-        ui.warn("每檔超過 1.5 秒偏慢。可以到「設定」把縮圖關掉，或縮小縮圖尺寸。")
+        ui.warn("每檔超過 1.5 秒偏慢。可以到「其他 → 設定 → 進階」把縮圖關掉，或縮小縮圖尺寸。")
     ui.pause()
 
 
@@ -1472,26 +1240,6 @@ def menu_status() -> None:
 
 
 # ================================================================ 健康檢查
-def menu_health() -> None:
-    while True:
-        _show_health_overview()
-        c = ui.ask_menu("硬碟健康檢查", [
-            ("all", "檢查目前在線的所有碟"),
-            ("one", "檢查單一顆碟"),
-            ("hist", "查看某顆碟的歷史紀錄與變化"),
-            ("events", "Windows 事件記錄裡的磁碟錯誤"),
-            ("readerr", "掃描時讀不出來的檔案清單"),
-            ("risk", "風險盤點：不可再生的資料有沒有放在「建議備份」的碟上"),
-            ("why", "這些數字是什麼意思"),
-        ])
-        if c == "0":
-            return
-        {"all": _health_check_all, "one": _health_check_one,
-         "hist": _health_history, "events": _health_events,
-         "readerr": _health_read_errors, "risk": _health_risk,
-         "why": _health_explain}[c]()
-
-
 def _health_risk() -> None:
     """依使用者的設定（危險的碟不放不可再生的資料）盤點現況。
 
@@ -1628,10 +1376,8 @@ def _health_check_all() -> None:
     ui.pause()
 
 
-def _health_check_one() -> None:
-    d = _pick_disk("要檢查哪一顆？", active_only=False)
-    if d is None:
-        return
+def _health_check_one(disk_id: int) -> None:
+    d = disks.get_disk(disk_id)
     mount = disks.online_mount(d["disk_id"])
     if mount is None:
         ui.warn(f"{d['nickname']} 現在沒插上。SMART 讀不到，"
@@ -1651,6 +1397,35 @@ def _health_check_one() -> None:
     except Exception as e:
         ui.error(f"檢查失敗：{e}")
     ui.pause()
+
+
+_PRECHECKED: list = []       # 建檔之前做的健檢：[(磁碟區, 結果)]，建檔後才存
+
+
+def _health_volume(v: Volume, d) -> None:
+    """接上硬碟之後的健檢。還沒建檔的也能做，結果先留著，建檔時一起存。"""
+    if d is not None:
+        _health_check_one(d["disk_id"])
+        return
+    _health_precheck()
+    health.winevent.clear_cache()
+    try:
+        snap = health.check_volume(v)
+        _print_health({"nickname": v.label or v.mount, "disk_id": None}, snap)
+        _PRECHECKED[:] = [x for x in _PRECHECKED if x[0].mount != v.mount] + [(v, snap)]
+        ui.info("這顆還沒建檔，這次的結果會在建檔後存起來。")
+    except KeyboardInterrupt:
+        ui.warn("已停止健檢。")
+    except Exception as e:
+        ui.error(f"檢查失敗：{type(e).__name__}: {e}")
+    ui.pause()
+
+
+def _adopt_health(disk_id: int, v: Volume) -> None:
+    for old, snap in _PRECHECKED:
+        if _same_volume(old, v) and health.adopt(disk_id, snap):
+            ui.info("剛才的健檢結果也存起來了。")
+    _PRECHECKED[:] = [x for x in _PRECHECKED if x[0].mount != v.mount]
 
 
 def _print_health(d, snap: dict, compact: bool = False) -> None:
@@ -1695,10 +1470,8 @@ def _print_health(d, snap: dict, compact: bool = False) -> None:
             ui.info("• " + line)
 
 
-def _health_history() -> None:
-    d = _pick_disk("看哪一顆的歷史？", active_only=False)
-    if d is None:
-        return
+def _health_history(disk_id: int) -> None:
+    d = disks.get_disk(disk_id)
     rows = health.history(d["disk_id"], 30)
     if not rows:
         ui.warn("這顆碟還沒有健康紀錄。")
@@ -1747,8 +1520,9 @@ def _health_events() -> None:
     ui.pause()
 
 
-def _health_read_errors() -> None:
-    d = _pick_disk("看哪一顆碟？", active_only=False)
+def _health_read_errors(disk_id: int | None = None) -> None:
+    d = (disks.get_disk(disk_id) if disk_id is not None
+         else _pick_disk("看哪一顆碟？", active_only=False))
     if d is None:
         return
     n = health.scan_read_errors(d["disk_id"])
@@ -1802,61 +1576,68 @@ def menu_disputes() -> None:
     ★ 這裡的每一個選項都只寫 dispute 表。沒有任何一個會動到檔案。
     """
     from . import disputes as dz
-    changed = False
-    try:
-        while True:
-            why = dz.rebuild_reason()
-            if why:
-                ui.warn("爭議區還沒整理過，而編目裡已經有掃描結束了。" if why == "never"
-                        else "編目在上次整理爭議區之後有變動（有掃描結束過）。")
-                if ui.ask_yes_no("現在整理一次嗎？（只讀編目，不碰硬碟）",
-                                 default=True):
-                    _dz_rebuild()
-            _dz_summary()
-            c = ui.ask_menu("爭議區", [
-                ("pending", "看待處理的（要你決定的 + 有疑慮的）"),
-                ("kind", "依種類看（包含已決定的、不用決定的）"),
-                ("rebuild", "重新整理（從編目重新找一次，不碰硬碟）"),
-                ("export", "匯出成 CSV（每個檔案一列）"),
-                ("help", "爭議區是什麼？「一律備份」是什麼意思？"),
-            ])
-            if c == "0":
-                return
-            if c == "pending":
-                changed |= _dz_browse(None, dz.PENDING_STATUSES)
-            elif c == "kind":
-                summ = dz.summary()
-                if not summ:
-                    ui.info("爭議區是空的。")
-                    ui.pause()
-                    continue
-                labels = [f"{dz.KIND_LABELS.get(k['kind'], k['kind'])}："
-                          f"{k['groups']:,} 組（待處理 {k['pending']:,}）"
-                          for k in summ]
-                i = ui.ask_pick("哪一種？", labels)
-                if i >= 0:
-                    changed |= _dz_browse(summ[i]["kind"], None)
-            elif c == "rebuild":
+    from . import nav
+    changed = []
+
+    def status():
+        why = dz.rebuild_reason()
+        if why:
+            ui.warn("爭議區還沒整理過，而編目裡已經有掃描結束了。" if why == "never"
+                    else "編目在上次整理爭議區之後有變動（有掃描結束過）。")
+            if ui.ask_yes_no("現在整理一次嗎？（只讀編目，不碰硬碟）", default=True):
                 _dz_rebuild()
-                ui.pause()
-            elif c == "export":
-                from datetime import datetime as _dt
-                ensure_dirs()
-                p = str(EXPORT_DIR / f"爭議區_{_dt.now():%Y%m%d_%H%M%S}.csv")
-                try:
-                    dz.export_csv(p)
-                    ui.ok(f"已匯出：{p}")
-                except Exception as e:
-                    ui.error(f"匯出失敗：{e}")
-                ui.pause()
-            elif c == "help":
-                _dz_help()
+        _dz_summary()
+        return ()
+
+    def browse(kind, statuses):
+        if _dz_browse(kind, statuses):
+            changed.append(1)
+
+    def by_kind():
+        summ = dz.summary()
+        if not summ:
+            ui.info("爭議區是空的。")
+            ui.pause()
+            return
+        labels = [f"{dz.KIND_LABELS.get(k['kind'], k['kind'])}："
+                  f"{k['groups']:,} 組（待處理 {k['pending']:,}）"
+                  for k in summ]
+        i = ui.ask_pick("哪一種？", labels)
+        if i >= 0:
+            browse(summ[i]["kind"], None)
+
+    def rebuild():
+        _dz_rebuild()
+        ui.pause()
+
+    try:
+        nav.run("爭議區", [
+            nav.Item("看待處理的", lambda: browse(None, dz.PENDING_STATUSES), "要你決定的、有疑慮的"),
+            nav.Item("依種類看", by_kind, "包含已決定的、不用決定的"),
+            nav.Item("其他", lambda: nav.run("爭議區 → 其他", [
+                nav.Item("重新整理", rebuild, "從編目重新找一次，不碰硬碟"),
+                nav.Item("匯出成 CSV", _dz_export, "每個檔案一列"),
+                nav.Item("說明", _dz_help, "「一律備份」是什麼意思")])),
+        ], status=status)
     finally:
         # 你在這裡做的決定也是資料。離開時有改過就備份一次。
         if changed:
             ok, msg, _ = db.backup_catalog(reason="disputes")
             (ui.info if ok else ui.warn)(
                 ("爭議區的決定已跟著編目備份：" if ok else "備份沒成功：") + msg)
+
+
+def _dz_export() -> None:
+    from . import disputes as dz
+    from datetime import datetime as _dt
+    ensure_dirs()
+    p = str(EXPORT_DIR / f"爭議區_{_dt.now():%Y%m%d_%H%M%S}.csv")
+    try:
+        dz.export_csv(p)
+        ui.ok(f"已匯出：{p}")
+    except Exception as e:
+        ui.error(f"匯出失敗：{e}")
+    ui.pause()
 
 
 def _dz_rebuild() -> None:
@@ -2010,7 +1791,6 @@ def _dz_group(dispute_id: int) -> bool:
 
 
 def _dz_help() -> None:
-    from . import disputes as dz
     ui.section("爭議區是什麼")
     ui.info("你說過：「創建一個爭議區，後面再來處理」「一律備份，有疑慮都丟進來」。")
     ui.info("所以這裡放兩類東西：")
@@ -2035,62 +1815,40 @@ def _dz_help() -> None:
 
 
 # ================================================================ 報表
-def menu_report() -> None:
-    while True:
-        c = ui.ask_menu("報表與匯出", [
-            ("html", "產生 HTML 總覽報表（用瀏覽器看）"),
-            ("csv", "匯出 CSV（硬碟清單／檔案清單／資料夾清單／壓縮檔內容）"),
-            ("snap", "匯出單顆碟的快照檔（JSONL）"),
-            ("backup", "備份編目資料庫（建議每次掃完做）"),
-            ("restore", "還原編目（從備份挑一份；現在這份會先移到備份資料夾）"),
-            ("resig", "重新萃取分類線索（程式更新後用，不必重插硬碟）"),
-            ("open", "開啟 exports 資料夾"),
-        ])
-        if c == "0":
-            return
-        if c == "html":
-            try:
-                p = report.build_html()
-                ui.ok(f"已產生：{p}")
-                if ui.ask_yes_no("現在開啟嗎？", default=True):
-                    report.open_in_explorer(p)
-            except Exception as e:
-                ui.error(f"產生報表失敗：{e}")
-            ui.pause()
-        elif c == "csv":
-            d = None
-            if ui.ask_yes_no("只匯出某一顆碟嗎？（N = 全部）", default=False):
-                d = _pick_disk("哪一顆？")
-                if d is None:
-                    ui.info("已取消。")
-                    continue
-            try:
-                files = report.export_csvs(d["disk_id"] if d is not None else None)
-                ui.ok("已匯出：")
-                for f in files:
-                    ui.info("  " + f)
-            except Exception as e:
-                ui.error(f"匯出失敗：{e}")
-            ui.pause()
-        elif c == "snap":
-            d = _pick_disk("哪一顆碟？")
-            if d is not None:
-                try:
-                    p = report.export_disk_snapshot(d["disk_id"])
-                    ui.ok(f"已匯出：{p}")
-                except Exception as e:
-                    ui.error(f"匯出失敗：{e}")
-                ui.pause()
-        elif c == "backup":
-            _do_backup()
-        elif c == "restore":
-            _do_restore()
-        elif c == "resig":
-            _do_resignal()
-        elif c == "open":
-            report.open_in_explorer(str(EXPORT_DIR))
-            ui.info(f"資料夾：{EXPORT_DIR}")
-            ui.pause()
+def _export_html() -> None:
+    try:
+        p = report.build_html()
+        ui.ok(f"已產生：{p}")
+        if ui.ask_yes_no("現在開啟嗎？", default=True):
+            report.open_in_explorer(p)
+    except Exception as e:
+        ui.error(f"產生報表失敗：{e}")
+    ui.pause()
+
+
+def _export_csv(disk_id: int | None = None) -> None:
+    try:
+        files = report.export_csvs(disk_id)
+        ui.ok("已匯出：")
+        for f in files:
+            ui.info("  " + f)
+    except Exception as e:
+        ui.error(f"匯出失敗：{e}")
+    ui.pause()
+
+
+def _export_list(disk_id: int) -> None:
+    try:
+        ui.ok(f"已匯出：{report.export_disk_snapshot(disk_id)}")
+    except Exception as e:
+        ui.error(f"匯出失敗：{e}")
+    ui.pause()
+
+
+def _open_exports() -> None:
+    report.open_in_explorer(str(EXPORT_DIR))
+    ui.info(f"資料夾：{EXPORT_DIR}")
+    ui.pause()
 
 
 def _do_backup() -> None:
@@ -2716,107 +2474,107 @@ def _offer_package_install(rows: list[dict]) -> bool:
 
 
 # ================================================================ 設定
-def menu_settings() -> None:
-    while True:
-        s = load_settings(reload=True)
-        ui.section("設定")
-        ui.table(["項目", "目前值", "說明"], [
-            ["縮圖", "開" if s["thumbs"]["enabled"] else "關", "關掉可大幅加快掃描"],
-            ["縮圖尺寸", s["thumbs"]["max_edge"], "長邊像素"],
-            ["影片抽幀數", s["thumbs"]["video_frames"], "拼成聯絡表給 VLM 看"],
-            ["影片縮圖門檻", f'{s["thumbs"]["video_min_mb"]}MB', "小於此不抽縮圖"],
-            ["ffprobe", "開" if s["probe"]["ffprobe"] else "關", "影片時長解析度"],
-            ["EXIF", "開" if s["probe"]["exif"] else "關", "相機資訊"],
-            ["Office 作者", "開" if s["probe"]["office"] else "關", ""],
-            ["壓縮檔目錄表", "開" if s["archive"]["enabled"] else "關",
-             "規格已確認要做，建議別關"],
-            ["全檔雜湊門檻", f'{s["hash"]["full_hash_below_mb"]}MB', "小於此直接算全檔"],
-            ["每幾筆存檔", s["scan"]["commit_every"], "越小越耐斷"],
-            ["編目備份第二份",
-             str((s.get("backup") or {}).get("second_copy_dir") or "") or "（沒有）",
-             {"": "可以用", "none": "放另一顆碟；沒有的話系統碟掛掉編目就沒了",
-              "missing": "★ 現在找不到（沒接上或代號換了）",
-              "unbound": "★ 舊版設定，要重選一次",
-              "mismatch": "★ 那裡不是你選的位置，要重選"}.get(
-                  db.second_copy_target()[1], "")],
-        ])
-        c = ui.ask_menu("要改什麼？", [
-            ("backup2", "編目備份的第二份放哪（選一顆外接碟）"),
-            ("thumb", "縮圖開關"),
-            ("thumbsize", "縮圖尺寸"),
-            ("probes", "各項探測開關"),
-            ("commit", "每幾筆存檔一次"),
-            ("file", "直接用記事本編輯 settings.json"),
-            ("reset", "還原全部預設值"),
-        ])
-        if c == "0":
-            return
-        if c == "backup2":
-            _choose_second_copy()
-            continue
-        if c == "thumb":
-            s["thumbs"]["enabled"] = ui.ask_yes_no(
-                "要抽縮圖嗎？（階段②本地 VLM 要用；關掉掃描快很多）",
-                default=s["thumbs"]["enabled"], cancel=s["thumbs"]["enabled"])
-            save_settings(s)
-        elif c == "thumbsize":
-            v = ui.ask_int("縮圖長邊像素", default=s["thumbs"]["max_edge"],
-                           lo=64, hi=2048)
-            s["thumbs"]["max_edge"] = v
-            save_settings(s)
-        elif c == "probes":
-            for key, label in (("ffprobe", "ffprobe 影音 metadata"),
-                               ("exif", "EXIF 相機資訊"),
-                               ("office", "Office/PDF 作者欄位")):
-                # Ctrl+C = 不改（cancel=目前的值）。以前 Ctrl+C 回傳 default，
-                # 現在 ask_yes_no 的 Ctrl+C 預設是「否」，不傳 cancel 的話
-                # 按 Ctrl+C 會把探測關掉——下一顆碟的 metadata 就整批沒了。
-                s["probe"][key] = ui.ask_yes_no(f"啟用 {label}？",
-                                                default=s["probe"][key],
-                                                cancel=s["probe"][key])
-            s["archive"]["enabled"] = ui.ask_yes_no(
-                "啟用壓縮檔目錄表讀取？（規格 §7 已確認要做）",
-                default=s["archive"]["enabled"],
-                cancel=s["archive"]["enabled"])
-            save_settings(s)
-        elif c == "commit":
-            v = ui.ask_int("每幾筆寫一次資料庫", default=s["scan"]["commit_every"],
-                           lo=10, hi=5000)
-            s["scan"]["commit_every"] = v
-            save_settings(s)
-        elif c == "file":
-            _open_editor(SETTINGS_PATH)
-        elif c == "reset":
-            if ui.ask_yes_no("還原成預設值？", default=False):
-                import copy as _copy
-                import shutil as _sh
-                from datetime import datetime as _dt
-                from .config import DEFAULTS
-                # 淺拷貝會共用巢狀 dict，之後改設定會污染模組層級的 DEFAULTS
-                fresh = _copy.deepcopy(DEFAULTS)
-                # ★ 這兩區**不還原**，照原樣保留：
-                #   hash   —— 改了抽樣參數，之後算的雜湊就跟編目裡的全部對不上
-                #   backup —— 第二份備份的位置、保留份數是「你的環境」不是偏好；
-                #             清掉的話備份會默默只剩系統碟那一份
-                for keep_sec in ("hash", "backup"):
-                    if isinstance(s.get(keep_sec), dict):
-                        fresh[keep_sec] = _copy.deepcopy(s[keep_sec])
-                old_tools = {k: v for k, v in (s.get("tools") or {}).items() if v}
-                if old_tools and ui.ask_yes_no(
-                        "你填過的外部工具路徑要保留嗎？", default=True, cancel=True):
-                    fresh["tools"].update(old_tools)
-                # 還原前的設定另存一份**有時間的**（.bak 只有一代，
-                # 下一次存設定就會被蓋掉）
-                try:
-                    if SETTINGS_PATH.exists():
-                        _sh.copy2(SETTINGS_PATH, SETTINGS_PATH.with_name(
-                            f"settings.還原前_{_dt.now():%Y%m%d_%H%M%S}.json"))
-                except OSError:
-                    pass
-                save_settings(fresh)
-                ui.ok("已還原（雜湊參數與備份設定照原樣保留）。")
-                ui.info("原本的設定另存成 config\\settings.還原前_<時間>.json。")
-        ui.ok("已儲存。")
+def _settings_table() -> None:
+    s = load_settings(reload=True)
+    ui.table(["項目", "目前值", "說明"], [
+        ["縮圖", "開" if s["thumbs"]["enabled"] else "關", "關掉可大幅加快掃描"],
+        ["縮圖尺寸", s["thumbs"]["max_edge"], "長邊像素"],
+        ["影片抽幀數", s["thumbs"]["video_frames"], "拼成聯絡表給 VLM 看"],
+        ["影片縮圖門檻", f'{s["thumbs"]["video_min_mb"]}MB', "小於此不抽縮圖"],
+        ["ffprobe", "開" if s["probe"]["ffprobe"] else "關", "影片時長解析度"],
+        ["EXIF", "開" if s["probe"]["exif"] else "關", "相機資訊"],
+        ["Office 作者", "開" if s["probe"]["office"] else "關", ""],
+        ["壓縮檔目錄表", "開" if s["archive"]["enabled"] else "關",
+         "規格已確認要做，建議別關"],
+        ["全檔雜湊門檻", f'{s["hash"]["full_hash_below_mb"]}MB', "小於此直接算全檔"],
+        ["每幾筆存檔", s["scan"]["commit_every"], "越小越耐斷"],
+        ["編目備份第二份",
+         str((s.get("backup") or {}).get("second_copy_dir") or "") or "（沒有）",
+         {"": "可以用", "none": "放另一顆碟；沒有的話系統碟掛掉編目就沒了",
+          "missing": "★ 現在找不到（沒接上或代號換了）",
+          "unbound": "★ 舊版設定，要重選一次",
+          "mismatch": "★ 那裡不是你選的位置，要重選"}.get(
+              db.second_copy_target()[1], "")],
+    ])
+
+
+def _set_thumb() -> None:
+    s = load_settings(reload=True)
+    s["thumbs"]["enabled"] = ui.ask_yes_no(
+        "要抽縮圖嗎？（階段②本地 VLM 要用；關掉掃描快很多）",
+        default=s["thumbs"]["enabled"], cancel=s["thumbs"]["enabled"])
+    save_settings(s)
+    ui.ok("已儲存。")
+
+
+def _set_thumb_size() -> None:
+    s = load_settings(reload=True)
+    v = ui.ask_int("縮圖長邊像素", default=s["thumbs"]["max_edge"],
+                   lo=64, hi=2048)
+    s["thumbs"]["max_edge"] = v
+    save_settings(s)
+    ui.ok("已儲存。")
+
+
+def _set_probes() -> None:
+    s = load_settings(reload=True)
+    for key, label in (("ffprobe", "ffprobe 影音 metadata"),
+                       ("exif", "EXIF 相機資訊"),
+                       ("office", "Office/PDF 作者欄位")):
+        # Ctrl+C = 不改（cancel=目前的值）。以前 Ctrl+C 回傳 default，
+        # 現在 ask_yes_no 的 Ctrl+C 預設是「否」，不傳 cancel 的話
+        # 按 Ctrl+C 會把探測關掉——下一顆碟的 metadata 就整批沒了。
+        s["probe"][key] = ui.ask_yes_no(f"啟用 {label}？",
+                                        default=s["probe"][key],
+                                        cancel=s["probe"][key])
+    s["archive"]["enabled"] = ui.ask_yes_no(
+        "啟用壓縮檔目錄表讀取？（規格 §7 已確認要做）",
+        default=s["archive"]["enabled"],
+        cancel=s["archive"]["enabled"])
+    save_settings(s)
+    ui.ok("已儲存。")
+
+
+def _set_commit() -> None:
+    s = load_settings(reload=True)
+    v = ui.ask_int("每幾筆寫一次資料庫", default=s["scan"]["commit_every"],
+                   lo=10, hi=5000)
+    s["scan"]["commit_every"] = v
+    save_settings(s)
+    ui.ok("已儲存。")
+
+
+def _reset_settings() -> None:
+    s = load_settings(reload=True)
+    if ui.ask_yes_no("還原成預設值？", default=False):
+        import copy as _copy
+        import shutil as _sh
+        from datetime import datetime as _dt
+        from .config import DEFAULTS
+        # 淺拷貝會共用巢狀 dict，之後改設定會污染模組層級的 DEFAULTS
+        fresh = _copy.deepcopy(DEFAULTS)
+        # ★ 這兩區**不還原**，照原樣保留：
+        #   hash   —— 改了抽樣參數，之後算的雜湊就跟編目裡的全部對不上
+        #   backup —— 第二份備份的位置、保留份數是「你的環境」不是偏好；
+        #             清掉的話備份會默默只剩系統碟那一份
+        for keep_sec in ("hash", "backup"):
+            if isinstance(s.get(keep_sec), dict):
+                fresh[keep_sec] = _copy.deepcopy(s[keep_sec])
+        old_tools = {k: v for k, v in (s.get("tools") or {}).items() if v}
+        if old_tools and ui.ask_yes_no(
+                "你填過的外部工具路徑要保留嗎？", default=True, cancel=True):
+            fresh["tools"].update(old_tools)
+        # 還原前的設定另存一份**有時間的**（.bak 只有一代，
+        # 下一次存設定就會被蓋掉）
+        try:
+            if SETTINGS_PATH.exists():
+                _sh.copy2(SETTINGS_PATH, SETTINGS_PATH.with_name(
+                    f"settings.還原前_{_dt.now():%Y%m%d_%H%M%S}.json"))
+        except OSError:
+            pass
+        save_settings(fresh)
+        ui.ok("已還原（雜湊參數與備份設定照原樣保留）。")
+        ui.info("原本的設定另存成 config\\settings.還原前_<時間>.json。")
 
 
 # ================================================================ 規則檔範本

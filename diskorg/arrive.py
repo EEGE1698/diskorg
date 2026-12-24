@@ -39,7 +39,7 @@ def _size(value: int) -> str:
     return text
 
 
-def _scan_date(value) -> str:
+def scan_date(value) -> str:
     text = str(value or "")
     try:
         if len(text) >= 10 and text[4] == "-":
@@ -107,14 +107,18 @@ def classify(vol: Volume, online: list[Volume]) -> Arrival:
     disk = disks.get_disk(disk_id)
     if disk is None:
         return Arrival("uncertain", vol, facts=["找不到對應的登記資料"], same_disk=peers)
+    # 是同一顆硬碟，但磁碟區換過了（格式化）：直接掃會把整份舊清單標成消失
+    why = disks.identity_conflict(disk, vol) or disks.serial_conflict(disk, vol)
+    if why:
+        return Arrival("uncertain", vol, candidates=[disk_id], facts=[why], same_disk=peers)
     facts = [] if disk["active"] else ["已停用"]
     if _unfinished(disk):
         return Arrival("unfinished", vol, disk_id=disk_id,
                        facts=facts + ["上次掃描沒有完成"], same_disk=peers)
 
-    scan_date = _scan_date(disk["scan_completed_at"])
-    if scan_date:
-        facts.append(f"上次掃描 {scan_date}")
+    when = scan_date(disk["scan_completed_at"])
+    if when:
+        facts.append(f"上次掃描 {when}")
         old_used = disk["scanned_used_bytes"]
         now_used = _used(vol.capacity_bytes, vol.free_bytes)
         if old_used is not None and now_used is not None:
@@ -211,7 +215,7 @@ def compare(vol: Volume, disk_id: int, top_names: list[str] | None = None
     rows.extend([
         ("最上層資料夾", _shown_names(old_folders) if old_folders or disk["scan_completed_at"]
          else "尚未掃描", now_folder_text, folder_result),
-        ("上次掃描日期", _scan_date(disk["scan_completed_at"]) or "讀不到", "－", "無法比對"),
+        ("上次掃描日期", scan_date(disk["scan_completed_at"]) or "讀不到", "－", "無法比對"),
     ])
     return rows
 

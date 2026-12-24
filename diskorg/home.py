@@ -30,6 +30,8 @@ class Actions:
     confirm_same: Callable                  # (登記列, vol) -> bool
     scan: Callable                          # (登記列, vol) -> dict | None
     rescan_full: Callable                   # (登記列, vol) -> dict | None
+    identified: Callable                    # (vol) 記下這次辨識讀到的資料
+    can_eject: Callable                     # (vol) -> bool，內接或不確定的不給退
     health: Callable                        # (vol, 登記列 | None)
     export: Callable                        # (登記列)
     disk_data: Callable                     # (登記列)
@@ -115,13 +117,12 @@ class Home:
         size = ui.fmt_size(vol.capacity_bytes)
         if _key(vol.mount) not in self.identified:
             return f"{where} {vol.label or '（沒有標籤）'}　{size}　還沒辨識"
-        res = disks.judge_volume(vol)
+        d, why = disks.identify(vol, write=False)
         name, what = vol.label or "（沒有標籤）", "新的硬碟"
-        if res["status"] == "known":
-            d = disks.get_disk(res["disk_id"])
-            name, what = d["nickname"], "已建檔" if d["active"] else "已停用"
-        elif res["status"] == "uncertain":
+        if why:
             what = "無法確定是哪一顆"
+        elif d is not None:
+            name, what = d["nickname"], "已建檔" if d["active"] else "已停用"
         return f"{where} {name}　{size}　{what}"
 
     def _name(self, mount) -> str:
@@ -332,6 +333,8 @@ class Home:
             ui.warn(f"{_letter(mount)} 已經不在了。")
             return
         self.identified.add(_key(mount))
+        if vol.read_status == "ok":
+            self.act.identified(vol)
         while True:
             got = arrive.classify(vol, self.online)
             if got.kind in ("locked", "unreadable"):
@@ -373,6 +376,8 @@ class Home:
         if d is None:
             return "new"
         ui.section(f"{_letter(vol.mount)} 跟「{d['nickname']}」的對照")
+        for fact in got.facts:
+            ui.info(fact)
         ui.table(["項目", "建檔的", "現在讀到的", "結果"],
                  [list(r) for r in arrive.compare(vol, d["disk_id"],
                                                   arrive.top_folders(vol.mount))])
@@ -465,7 +470,9 @@ class Home:
 
     def after_scan(self, disk_id: int, vol: Volume, res: dict) -> None:
         states = [res[k].get("status") for k in ("walk", "probe") if res.get(k)]
+        # 碟出事（拔掉、換碟、認不出）之後不碰掛載點，連能不能退出都不查
         gone = any(s in scanner.DISK_FAULT_STATES for s in states)
+        can_eject = not gone and self.act.can_eject(vol)
 
         def row():
             return disks.get_disk(disk_id)
@@ -480,7 +487,7 @@ class Home:
         def eject():
             return nav.BACK if self._write("安全退出", self.act.eject, vol) else None
 
-        items = [] if gone else [nav.Item("安全退出，接下一顆", eject)]
+        items = [nav.Item("安全退出，接下一顆", eject)] if can_eject else []
         items += [nav.Item("彙整匯出", lambda: self._try("匯出", self.act.export, row())),
                   nav.Item("查看這顆硬碟", lambda: self._try("硬碟資料", self.act.disk_data, row()))]
         nav.run(row()["nickname"], items, status=status, read=self.page_read)

@@ -414,29 +414,39 @@ def match_online(write: bool = True) -> tuple[
     unknown: list[Volume] = []
     suspect: list[tuple[sqlite3.Row, Volume, str]] = []
     for v in vols:
-        seen = observed(v)
-        res = judge_volume(v, seen)
-        if write:
-            identity_v2.record(res["disk_id"], res["status"], seen)
-        if res["status"] == "new":
+        d, why = identify(v, write)
+        if d is None:
             unknown.append(v)
-            continue
-        if res["status"] == "uncertain":
-            # 不自動採用，也不自動當成新碟——交給使用者判斷
-            suspect.append((get_disk(res["candidates"][0]["disk_id"]), v,
-                            _uncertain_why(res)))
-            continue
-        d = get_disk(res["disk_id"])
-        why = identity_conflict(d, v, seen) or serial_conflict(d, v)
-        if why:
+        elif why:
             suspect.append((d, v, why))
-            continue
-        if write:
-            touch_seen(d["disk_id"], v)
-            _backfill_identity(d, seen)
-            d = get_disk(d["disk_id"])
-        known.append((d, v))
+        else:
+            known.append((d, v))
     return known, unknown, suspect
+
+
+def identify(v: Volume, write: bool = True) -> tuple[sqlite3.Row | None, str]:
+    """這個磁碟區是哪一筆登記？(登記列, "") 確定；(登記列, 原因) 要問使用者；(None, "") 沒登記過。
+
+    `write=True` 會記一筆辨識紀錄；確定是哪一顆時，也更新容量並補上空著的識別欄位。
+    """
+    seen = observed(v)
+    res = judge_volume(v, seen)
+    if write:
+        identity_v2.record(res["disk_id"], res["status"], seen)
+    if res["status"] == "new":
+        return None, ""
+    if res["status"] == "uncertain":
+        # 不自動採用，也不自動當成新碟——交給使用者判斷
+        return get_disk(res["candidates"][0]["disk_id"]), _uncertain_why(res)
+    d = get_disk(res["disk_id"])
+    why = identity_conflict(d, v, seen) or serial_conflict(d, v)
+    if why:
+        return d, why
+    if write:
+        touch_seen(d["disk_id"], v)
+        _backfill_identity(d, seen)
+        d = get_disk(d["disk_id"])
+    return d, ""
 
 
 def _uncertain_why(res: dict) -> str:
@@ -563,7 +573,7 @@ def quick_pool(vol: Volume) -> str:
     （_confirm_media_pool），因為媒體池會把整顆碟的檔案標成「可再取得」，
     而重掃不會收回——私人照片被當成弄丟也沒關係，是整套系統最危險的那個方向。
     一鍵流程不問池，所以不能照 guess_pool() 走。主池／未指定都是「未判定＝不可再生」
-    的那一邊，之後要改到「更多功能 → 硬碟管理 → 編輯」。
+    的那一邊，之後要改到「已建檔的硬碟 → 選這顆 → 硬碟資料」。
     """
     return "main" if (vol.filesystem or "").upper() == "NTFS" else "unassigned"
 

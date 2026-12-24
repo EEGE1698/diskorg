@@ -6,10 +6,7 @@ from typing import Callable
 import unicodedata
 
 from . import ui
-
-
-class Quit(Exception):
-    """使用者要求離開整個程式。"""
+from .ui import Quit
 
 
 class Redraw(Exception):
