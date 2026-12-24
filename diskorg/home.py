@@ -63,7 +63,7 @@ class _Events:
         events = list(self.watcher.poll())
         locked = {_key(v.mount) for v in self.home.unreadable if v.read_status == "locked"}
         if locked and not events and self.clock() - self.checked >= LOCK_CHECK_SECONDS:
-            self.home.refresh()
+            self.home._look()
             self.checked = self.clock()
             events = [("unlocked", v.mount) for v in self.home.online if _key(v.mount) in locked]
         return events
@@ -82,6 +82,7 @@ class Home:
         self.out = out or _write
         self.online: list[Volume] = []
         self.unreadable: list[Volume] = []
+        self.trouble = ""               # 上一次列舉失敗的原因
         self.identified: set[str] = set()
         self.events = _Events(self, watcher, clock)
         self._explained: str | None = None
@@ -92,8 +93,18 @@ class Home:
 
     # ------------------------------------------------------------ 現在接著的
     def refresh(self) -> None:
+        """重新列舉。讀不到就丟例外：要寫入的動作不可以拿舊清單當現況。"""
+        self.online, self.unreadable = [], []
         self.online = list(self.act.volumes())
         self.unreadable = list(self.act.unreadable())
+        self.trouble = ""
+
+    def _look(self) -> None:
+        """畫面用的重新列舉：讀不到就記下原因讓畫面說明，首頁照樣能用。"""
+        try:
+            self.refresh()
+        except Exception as e:
+            self.trouble = f"{type(e).__name__}: {e}"
 
     def find(self, mount) -> Volume | None:
         return next((v for v in self.online + self.unreadable
@@ -137,6 +148,10 @@ class Home:
     def _show_disks(self) -> None:
         lines = [x for x in map(self._line, self.online + self.unreadable) if x]
         ui.section("接著的硬碟")
+        if self.trouble:
+            # 「讀不到」不可以看起來像「沒有接上」
+            ui.warn(f"讀不到目前接著的磁碟區（{self.trouble}），按 Enter 再讀一次")
+            return
         for line in lines or ["（沒有接上外接硬碟，接上之後會自動出現）"]:
             print(f"    {line}")
 
@@ -147,17 +162,17 @@ class Home:
         if kind == "unplugged":
             print(f"\n  {self._name(mount)}已離線")
             self.identified.discard(_key(mount))
-            self.refresh()
+            self._look()
             return False
         if kind == "plugged":
             self.identified.discard(_key(mount))
             if self._where == "page":
                 print(f"\n  {where} 已接上，回首頁後處理")
-            self.refresh()
+            self._look()
             vol = self.find(mount)
             if vol is None or (vol.read_status == "ok" and vol.extra.get("disk_number") is None):
                 self.sleep(1)           # 剛接上時 Windows 常常還沒準備好，再讀一次
-                self.refresh()
+                self._look()
                 vol = self.find(mount)
         else:
             print(f"\n  {where} 已解鎖")
@@ -215,8 +230,8 @@ class Home:
         except EOFError:
             raise nav.Quit from None
 
-    def _take(self, kind, value) -> tuple[str | None, str]:
-        """把一次輸入變成 (要辨識的掛載點, 打的字)。0 和 Enter 在倒數時各有意思。"""
+    def _take(self, kind, value) -> tuple[str | None, str | None]:
+        """把一次輸入變成 (要辨識的掛載點, 打的字)。倒數時 Enter = 立即辨識，0 = 跳過（字是 None）。"""
         self._explained = None
         if kind == "expired":
             return value, ""
@@ -227,12 +242,12 @@ class Home:
         if mount:
             self.countdown.cancel()     # 打了選單的數字也停：先做那件事
             if text in ("", "0"):
-                return (mount, "") if text == "" else (None, "")
+                return (mount, "") if text == "" else (None, None)
         return None, text
 
     # ------------------------------------------------------------ 首頁
     def run(self) -> None:
-        self.refresh()
+        self._look()
         self.events.poll()              # 記住現在有哪些代號，之後才知道誰是新接上的
         # 開程式之前就接著的，跟剛接上一樣處理
         self.countdown._queue.extend(v.mount for v in self.online if self.is_local_disk(v))
@@ -258,8 +273,10 @@ class Home:
                 self._where = "add" if text == "2" else "page"
                 self._try(label, page)
                 self._where = "home"
-                self.refresh()
-            elif text not in ("", "0"):
+                self._look()
+            elif text == "":
+                self._look()            # Enter = 重新讀一次
+            elif text not in (None, "0"):
                 ui.warn("請輸入 1～3 或 Q")
 
     def page_read(self) -> str:
@@ -269,7 +286,7 @@ class Home:
             if mount:
                 self.arrived(mount)
                 raise nav.Redraw
-            return text
+            return text or ""           # 跳過倒數不是「返回」，留在原頁
         self._drain()
         if not self.interactive:
             return self.read()
@@ -482,7 +499,8 @@ class Home:
                 return [f"「{row()['nickname']}」已離線，掃描已暫停，進度已保存"]
             if arrive.classify(vol, self.online).kind == "unfinished":
                 return ["還沒掃完，進度已保存，下次接上會接著掃"]
-            return ["掃描完成"] + [f for f in self._facts(vol) if "讀不到" in f]
+            return (["掃描完成"] + [f for f in self._facts(vol) if "讀不到" in f]
+                    + ([] if can_eject else ["要拔除時，請用右下角的「安全移除硬體」"]))
 
         def eject():
             return nav.BACK if self._write("安全退出", self.act.eject, vol) else None

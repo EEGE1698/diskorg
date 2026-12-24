@@ -43,12 +43,13 @@ class Rig:
         self.vols, self.locked, self.calls, self.now = list(plugged), [], [], 0.0
         self.script, self.keys, self.lines = list(script), [], list(lines or [])
         self.scan_result = scan or {"walk": {"status": "done"}, "probe": {"status": "done"}}
-        self.enumerated = 0
+        self.enumerated, self.seen = 0, []
         self.fail = set()
         acts = {n: self.logged(n) for n in home.Actions.__dataclass_fields__}
         acts.update(volumes=self.volumes, unreadable=lambda: list(self.locked), header=lambda: ["狀況"],
                     register=self.register, confirm_same=self.confirm, scan=self.scan,
                     rescan_full=self.scan,
+                    identified=lambda v: self.seen.append(v.mount), can_eject=lambda v: True,
                     same_volume=lambda a, b: a.extra.get("disk_signature") == b.extra.get("disk_signature"),
                     is_system=lambda v: v.mount == "C:\\")
         self.h = home.Home(home.Actions(**acts),
@@ -136,7 +137,7 @@ ck.section("A) 倒數")
 before = tables()
 r = Rig(script=[(3, plug(vol("E:\\", 1))), (30, key("0\r")), (32, key("q\r"))]).run()
 ck("★ 接上後倒數 10 秒自動辨識，進到新硬碟那一頁", "10 秒後自動辨識硬碟" in r.text and NEW in r.text
-   and "不讀取檔案內容，也不會改動檔案" in r.text)
+   and "不讀取檔案內容，也不會改動檔案" in r.text and r.seen == ["E:\\"])
 ck("★ 倒數到了只做辨識：什麼動作都沒執行、資料庫沒變", r.calls == [] and tables() == before, str(r.calls))
 ck("  說明只印一次，之後只重寫秒數那一行", r.text.count("10 秒後自動辨識硬碟") == 1 and "\r  E:  9 秒" in r.text)
 r = Rig(script=[(3, plug(vol("E:\\", 1))), (5, key("\r")), (6, key("0\r")), (8, key("q\r"))]).run()
@@ -251,6 +252,13 @@ r = opening("2")
 ck("★ 在新增硬碟頁也會倒數、辨識，看完回到那一頁", "回首頁後處理" not in r.text and NEW in r.text
    and r.text.rindex("子頁面") > r.text.index(NEW))
 
-nav.set_reader(input)
+r = Rig(script=[(2, key("2\r")), (5, plug(vol("H:\\", 61))), (7, key("0\r")), (30, key("1\r")), (32, key("0\r")),
+                (34, key("q\r"))])
+hits = []
+r.h.act.add_page = lambda: nav.run("子頁面", [nav.Item("甲", lambda: hits.append(r.now))])
+r.run()
+ck("★ 在新增硬碟頁按 0 跳過倒數：留在原頁，不會變成返回", len(hits) == 1 and NEW not in r.text, str(hits))
+
+nav.set_reader(None)
 db.close()
 sys.exit(ck.finish())

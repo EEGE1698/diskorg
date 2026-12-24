@@ -207,7 +207,7 @@ def _startup_catalog_check() -> bool:
             ui.ok("好，以後不會再問。")
             return True
         ui.warn("好，從空的編目開始。舊備份都還在 data\\backups，"
-                "之後可以從「報表與匯出 → 還原編目」選一份還原。")
+                "之後可以從「其他 → 備份與還原 → 還原」選一份還原。")
         return True
     ok, msg = db.restore_backup(rows[i]["path"])
     (ui.ok if ok else ui.error)(msg)
@@ -326,7 +326,7 @@ def _home() -> None:
     try:
         _HOME.run()
     finally:
-        nav.set_reader(input)
+        nav.set_reader(None)
         _HOME = None
 
 
@@ -356,6 +356,11 @@ def _same_volume(a: Volume, b: Volume) -> bool:
 
 def _quick_register(v: Volume):
     """新碟：只問名字，其他用安全的預設值。回傳登記好的列；取消就回 None（什麼都沒做）。"""
+    known, why = disks.identify(v, write=False)
+    if known is not None and not why:
+        ui.info(f"這顆已經建檔了：「{known['nickname']}」。")
+        ui.pause()
+        return None
     ui.section(f"新碟：{v.describe()}")
     ui.info("第一次見到這顆碟。取個你認得的名字，就會直接開始掃（建議跟外殼上的標籤一樣）。")
     default = disks.suggested_nickname(v)
@@ -477,6 +482,15 @@ def _full_rescan(d, v: Volume) -> dict | None:
     return _quick_scan(disks.get_disk(d["disk_id"]), v)
 
 
+def _still_same(v: Volume) -> bool:
+    """停在選單或取名的時候，同一個代號可能已經換了一顆：寫入之前再確認一次。"""
+    if any(_same_volume(now, v) for now in list_volumes()):
+        return True
+    ui.warn("插著的硬碟剛才變了（拔掉了，或換了一顆），這次沒有執行。")
+    ui.pause()
+    return False
+
+
 def _scan_all() -> None:
     known = [(d, v) for d, v in disks.match_online()[0] if d["active"]]
     if not known:
@@ -488,7 +502,7 @@ def _scan_all() -> None:
         return
     results = []
     for d, v in known:
-        res = _quick_scan(d, v)
+        res = _quick_scan(d, v) if _still_same(v) else None
         now = disks.get_disk(d["disk_id"])
         results.append([d["nickname"], "沒有成功" if res is None
                         else scanner.state_label(now["scan_state"])])
@@ -515,9 +529,7 @@ def _eject_disk(v: Volume) -> bool:
             return False
     ui.info("退出中…")
     # 停在選單的時候可能放了很久：同一個代號這一刻還是不是剛掃的那一顆
-    if not any(_same_volume(now, v) for now in list_volumes()):
-        ui.warn("插著的碟剛才變了（拔掉了，或換了一顆），沒有做任何動作。")
-        ui.pause()
+    if not _still_same(v):
         return False
     done, why = eject.eject(target)
     if done:
@@ -1081,7 +1093,7 @@ def _reprobe(d) -> None:
 
 
 def _print_scan_result(res: dict, elapsed: float) -> None:
-    """掃描結果畫面。「掃描硬碟」選單與首頁一鍵共用，兩邊說的話一樣。"""
+    """掃描結果畫面。「分段掃描」與更新掃描共用，兩邊說的話一樣。"""
     ui.section("結果")
     if "walk" in res:
         w = res["walk"]
@@ -1757,13 +1769,17 @@ def _dz_group(dispute_id: int) -> bool:
             opts.append(("keep_one", "只留一份（只是註記：全部照樣備份，不會刪任何東西）"))
         if "noted" in allowed:
             opts.append(("noted", "看過了（照樣保護，不會從爭議區拿掉）"))
-        opts.append(("later", "稍後再說"))
+        more = [("later", "稍後再說")]
         if g["status"] != "open" and g["status"] != "auto":
-            opts.append(("open", "改回待處理"))
-        opts.append(("note", "寫一句備註"))
-        c = ui.ask_menu("要怎麼處理這一組？", opts)
+            more.append(("open", "改回待處理"))
+        more.append(("note", "寫一句備註"))
+        c = ui.ask_menu("要怎麼處理這一組？", opts + [("more", "其他（稍後再說、備註…）")])
         if c == "0":
             return changed
+        if c == "more":
+            c = ui.ask_menu("其他", more)
+            if c == "0":
+                continue
         try:
             if c == "note":
                 t = ui.ask_text("備註", default=g["note"] or "", allow_empty=True)
@@ -2321,36 +2337,36 @@ def _do_resignal() -> None:
 
 # ================================================================ 規則檔
 def menu_rules() -> None:
-    while True:
+    from . import nav
+
+    def status():
         ui.section("規則檔")
         ui.info(f"排除清單： {EXCLUDE_RULES_PATH}")
         ui.info(f"關鍵字指定：{KEYWORD_RULES_PATH}")
         ui.info("")
         ui.info("這兩個檔案在階段①用不到，但規格要求「按下分配前定好」，")
         ui.info("可以趁掃描的空檔慢慢寫。改完不需要重掃硬碟。")
-        c = ui.ask_menu("要做什麼？", [
-            ("ex", "用記事本開啟排除清單"),
-            ("kw", "用記事本開啟關鍵字指定規則"),
-            ("show", "在這裡顯示目前內容"),
-        ])
-        if c == "0":
-            return
-        if c == "ex":
-            _open_editor(EXCLUDE_RULES_PATH)
-        elif c == "kw":
-            _open_editor(KEYWORD_RULES_PATH)
-        else:
-            from .config import explain_text_file_error
-            for p in (EXCLUDE_RULES_PATH, KEYWORD_RULES_PATH):
-                ui.section(str(p.name))
-                try:
-                    print(p.read_text(encoding="utf-8-sig"))
-                except Exception as e:
-                    why, hint = explain_text_file_error(e, f"config\\{p.name}")
-                    ui.error(f"讀不懂：{why}")
-                    if hint:
-                        ui.info(hint)
-            ui.pause()
+        return ()
+
+    nav.run("整理規則", [
+        nav.Item("排除清單", lambda: _open_editor(EXCLUDE_RULES_PATH), "用記事本開啟"),
+        nav.Item("關鍵字規則", lambda: _open_editor(KEYWORD_RULES_PATH), "用記事本開啟"),
+        nav.Item("顯示目前內容", _show_rules),
+    ], status=status)
+
+
+def _show_rules() -> None:
+    from .config import explain_text_file_error
+    for p in (EXCLUDE_RULES_PATH, KEYWORD_RULES_PATH):
+        ui.section(str(p.name))
+        try:
+            print(p.read_text(encoding="utf-8-sig"))
+        except Exception as e:
+            why, hint = explain_text_file_error(e, f"config\\{p.name}")
+            ui.error(f"讀不懂：{why}")
+            if hint:
+                ui.info(hint)
+    ui.pause()
 
 
 def _open_editor(path) -> None:

@@ -1,4 +1,4 @@
-"""報表：HTML（給人看）+ CSV（給人改、給後面階段吃）+ 每顆碟的 JSON 快照。
+"""報表：HTML（給人看）+ CSV（給人改、給後面階段吃）+ 每顆碟的 JSONL 清單檔。
 
 刻意不用任何前端框架，就是純表格。要改樣式改最上面那段 CSS 就好。
 """
@@ -330,8 +330,8 @@ def _health_html(ov: list[dict]) -> str:
     out.extend(reason_blocks)
     if not any_checked:
         out.append('<div class="note">還沒做過健康檢查。'
-                   '「更多功能 → 4) 硬碟健康檢查」跑一次，或直接在首頁打碟的編號開始掃描'
-                   '（掃描前會自動順便測）。</div>')
+                   '「其他 → 紀錄 → 全部健檢」可以檢查（選配，不做也能掃描）'
+                   '。</div>')
     return "".join(out)
 
 
@@ -1137,7 +1137,7 @@ def _write_csv(path, headers: list[str], rows: list[list]) -> None:
         w.writerows(rows)
 
 
-# ================================================================ 每碟快照
+# ================================================================ 每碟清單檔
 def export_disk_snapshot(disk_id: int) -> str:
     """規格 §12：每顆掃完寫入暫存檔，標記硬碟與各自內容。
 
@@ -1150,7 +1150,7 @@ def export_disk_snapshot(disk_id: int) -> str:
 
     safe = "".join(ch for ch in d["nickname"] if ch not in '\\/:*?"<>|')
     stamp = _export_stamp()
-    path = EXPORT_DIR / f"快照_{safe}_{stamp}.jsonl"
+    path = EXPORT_DIR / f"清單檔_{safe}_{stamp}.jsonl"
 
     st = disks.disk_stats(disk_id)
     header = {
@@ -1169,7 +1169,7 @@ def export_disk_snapshot(disk_id: int) -> str:
            " LEFT JOIN doc_meta  o ON o.file_id=f.file_id"
            " LEFT JOIN archive_meta a ON a.file_id=f.file_id"
            " WHERE f.disk_id=? ORDER BY f.rel_path")
-    # 注意這裡**沒有** missing_since IS NULL：快照的用途是「DB 壞了也能重建」，
+    # 注意這裡**沒有** missing_since IS NULL：清單檔的用途是「DB 壞了也能重建」，
     # 而規格 §4 說不備份的碟編目是唯一的記錄——消失的列正是最需要留下來的。
     # 每列自己帶 missing_since，讀的人分得出來。
 

@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _bootstrap  # noqa: E402
 
 config = _bootstrap.isolate("flow")
-from diskorg import app, db, disks, health, identity, report, scanner, tools, volumes  # noqa: E402
+from diskorg import ui, app, db, disks, health, identity, report, scanner, tools, volumes  # noqa: E402
 from diskorg.health import smartctl, winevent  # noqa: E402
 
 ck = _bootstrap.Checker("smoke_flow：同一份編目連續走完整個流程")
@@ -77,6 +77,8 @@ def run(fn, *a, inputs=()):
     try:
         with redirect_stdout(buf):
             fn(*a)
+    except ui.Quit:
+        pass
     finally:
         builtins.input = real
     return buf.getvalue()
@@ -96,15 +98,15 @@ A, B = {"a1.txt": "一", "a2.txt": "二"}, {"b1.txt": "三"}
 
 ck.section("1) 接上第一顆 → 取名 → 掃描")
 insert(1, A)
-out = run(app._home, inputs=["1", "甲", ""])
+out = run(app._home, inputs=["", "1", "甲", "0", "q"])
 a = did_of("甲")
-ck("★ 首頁打一個編號、取名，就登記並掃完", a is not None and names(a) == sorted(A), out[-400:])
+ck("★ 辨識、新增並掃描、取名，就登記並掃完", a is not None and names(a) == sorted(A), out[-400:])
 ck("  掃描狀態是完成，過程沒有跑健檢",
    disks.get_disk(a)["scan_state"] == "done" and health.latest(a) is None)
 
 ck.section("2) 同一個轉接器換第二顆")
 insert(2, B)
-out = run(app._home, inputs=["1", "乙", ""])
+out = run(app._home, inputs=["", "1", "乙", "0", "q"])
 b = did_of("乙")
 ck("★ 直接是新碟，掃到自己名下", b not in (None, a) and names(b) == sorted(B), out[-400:])
 ck("★ 甲的清單沒有被動到", names(a) == sorted(A))
@@ -112,7 +114,7 @@ ck("★ 甲的清單沒有被動到", names(a) == sorted(A))
 ck.section("3) 換回第一顆，多了一個檔、少了一個檔")
 A2 = {"a1.txt": "一", "a3.txt": "新的"}
 insert(1, A2)
-out = run(app._home, inputs=["1", ""])
+out = run(app._home, inputs=["", "1", "0", "q"])
 ck("★ 認得是甲，補掃後清單更新", names(a) == sorted(A2) and len(disks.list_disks()) == 2, out[-400:])
 ck("  不見的檔案還查得到，標成已消失", db.scalar(
     "SELECT COUNT(*) FROM file WHERE disk_id=? AND missing_since IS NOT NULL", (a,)) == 1)
@@ -136,7 +138,7 @@ insert(2, B)
 run(app._health_check_all, inputs=[""])
 ck("★ 乙 1 筆、結果是有過紀錄", health.latest(b)["win_event_errors"] == 1
    and disks.get_disk(b)["health_verdict"] == "watch")
-out = run(app._home, inputs=["1", ""])
+out = run(app._home, inputs=["", "1", "0", "q"])
 ck("★ 掃乙的時候只有一行小字提醒，照掃不問",
    out.count("1/1 曾有壞區塊紀錄，重要檔案請另存一份") == 1 and names(b) == sorted(B), out[-500:])
 out = run(app._show_health_overview)
@@ -153,19 +155,19 @@ ck("★ 還是認得，清單都在", [d["disk_id"] for d, _v in known] == [a]
 ck.section("6) 上鎖的硬碟")
 app.list_unreadable = lambda: [volumes.Volume(mount="Z:\\", read_status="locked",
                                               win32_error=volumes.FVE_E_LOCKED_VOLUME)]
-out = run(app._home, inputs=["0"])
-ck("★ 首頁說已上鎖和怎麼解，不會列成可以選的新碟",
-   "Z:\\ 已上鎖" in out and len(app._plugged_in()[0]) == 1, out[-500:])
+out = run(app._home, inputs=["0", "q"])
+ck("★ 首頁說已上鎖、解鎖後會自動辨識，不會拿來倒數",
+   "Z: 已上鎖，解鎖後會自動辨識" in out and "Z: 已接上" not in out, out[-500:])
 app.list_unreadable = lambda: []
 
 ck.section("7) 甲被格式化之後接回來")
 insert(1, {"new.txt": "格式化後"}, guid="{GUID-1-NEW}", serial="SER-1-NEW")
 before = names(a)
-out = run(app._home, inputs=["1", "0", ""])
+out = run(app._home, inputs=["", "0", "q"])
 ck("★ 不自動掃：舊清單沒有被標成消失", names(a) == before and "格式化" in out, out[-500:])
-run(app._home, inputs=["1", "1", ""])
+run(app._home, inputs=["", "1", "0", "q"])
 new_id, _n = disks.archive_catalog(a)
-out = run(app._home, inputs=["1", ""])
+out = run(app._home, inputs=["", "1", "0", "q"])
 ck("★ 確認同一顆、封存舊清單後，掃到的是新內容，舊清單還在封存裡",
    names(a) == ["new.txt"] and db.scalar(
        "SELECT COUNT(*) FROM file WHERE disk_id=?", (new_id,)) == len(A2) + 1, out[-400:])

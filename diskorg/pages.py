@@ -224,8 +224,10 @@ def add_page() -> None:
 
     def add_and_scan():
         v = _pick_new()
-        d = app._quick_register(v) if v is not None else None
-        if d is not None:
+        if v is None or not app._still_same(v):
+            return
+        d = app._quick_register(v)
+        if d is not None and app._still_same(v):
             app._scan_then_next(d, v)
 
     nav.run("新增硬碟", [

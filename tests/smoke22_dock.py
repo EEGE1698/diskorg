@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _bootstrap  # noqa: E402
 
 config = _bootstrap.isolate("dock")
+from diskorg import arrive, ui  # noqa: E402
 from diskorg import app, db, disks, health, identity, scanner, tools, volumes  # noqa: E402
 
 ck = _bootstrap.Checker("=" * 70 + "\nsmoke22：轉接器序號相同的多顆碟")
@@ -58,7 +59,7 @@ def insert(serial, guid, files, label="", table=None):
     v = volumes.Volume(mount=MOUNT, label=label, serial=serial, filesystem="NTFS",
                        capacity_bytes=5 * 10 ** 11, free_bytes=10 ** 11,
                        drive_type="fixed", bus_type="USB",
-                       extra={"disk_serial": BRIDGE, "partition_style": "MBR",
+                       extra={"disk_number": 1, "disk_serial": BRIDGE, "partition_style": "MBR",
                               "disk_signature": str(table or int(serial[-4:])),
                               "disk_size": 500107862016, "partition_offset": 1048576})
     PLUGGED[:] = [v]
@@ -73,13 +74,19 @@ def run(fn, *a, inputs=()):
         print(prompt, end="")
         if not feed:
             raise EOFError
-        return feed.pop(0)
+        x = feed.pop(0)
+        if x is KeyboardInterrupt:
+            raise x
+        return x() if callable(x) else x
 
     real, buf = builtins.input, io.StringIO()
     builtins.input = fake
+    rv = None
     try:
         with redirect_stdout(buf):
             rv = fn(*a)
+    except ui.Quit:
+        pass
     finally:
         builtins.input = real
     return rv, buf.getvalue(), asked
@@ -96,7 +103,13 @@ def row(did):
 
 
 def entry():
-    return app._plugged_in()[0][0]
+    """現在接著的這顆會被當成什麼。"""
+    return arrive.classify(PLUGGED[0], PLUGGED)
+
+
+def go(*answers):
+    """首頁：Enter 辨識這一顆，接著照 answers 按。"""
+    return run(app._home, inputs=["", *answers])
 
 
 FILES_A, FILES_B, FILES_C = ["a1.txt", "a2.txt"], ["b1.txt"], ["c1.txt", "c2.txt", "c3.txt"]
@@ -108,16 +121,16 @@ a_row = row(did_a)
 ck.section("A) 換上另一顆：直接是新碟，不會問是不是甲")
 vb = insert("BBBB-0002", "{GUID-B}", FILES_B, "乙")
 e = entry()
-ck("★ 轉接器序號一樣、分割表不同 → 新碟", e["kind"] == "new", e["kind"])
+ck("★ 轉接器序號一樣、分割表不同 → 新碟", e.kind == "new", e.kind)
 
 ck.section("B) 取名那一步取消：什麼都不動")
-for inputs in ([],):
-    _r, out, asked = run(app._quick_go, e, inputs=inputs)
-    ck(f"★ {inputs or 'Ctrl+C'}：沒有新登記、甲碟的登記與編目原封不動",
-       len(disks.list_disks()) == 1 and row(did_a) == a_row and names(did_a) == FILES_A)
+for back in (KeyboardInterrupt,):
+    _r, out, asked = go("1", back, "0", "q")
+    ck("★ Ctrl+C：沒有新登記、甲碟的登記與編目原封不動",
+       "已取消" in out and len(disks.list_disks()) == 1 and row(did_a) == a_row and names(did_a) == FILES_A)
 
 ck.section("C) 取名、登記、直接掃")
-_r, out, asked = run(app._quick_go, entry(), inputs=["乙碟", ""])
+_r, out, asked = go("1", "乙碟", "0", "q")
 d_b = disks.get_by_nickname("乙碟")
 ck("★ 乙碟登記好了", d_b is not None and len(disks.list_disks()) == 2, out[-300:])
 did_b = d_b["disk_id"]
@@ -130,7 +143,7 @@ for serial, guid, files, did, label in (("AAAA-0001", "{GUID-A}", FILES_A, did_a
     insert(serial, guid, files, label)
     e = entry()
     ck(f"★ {label}碟放回去 → 認得、是{label}不是另一顆",
-       e["kind"] == "known" and e["disk"]["disk_id"] == did, e["kind"])
+       e.kind == "known" and e.disk_id == did, e.kind)
 insert("BBBB-0002", "", FILES_B, "乙")          # 這一次讀不到 GUID
 d, how = disks.match_volume(PLUGGED[0])
 ck("★ 讀不到 GUID 時，靠分割表認出是乙", d is not None and d["disk_id"] == did_b, how)
@@ -141,7 +154,7 @@ ck("★ 只剩卷序號相同：無法確定，不自動採用、也不當成新
 
 ck.section("E) 第三顆照樣能登記")
 insert("CCCC-0003", "{GUID-C}", FILES_C, "丙")
-_r, out, asked = run(app._quick_go, entry(), inputs=["丙碟", ""])
+_r, out, asked = go("1", "丙碟", "0", "q")
 d_c = disks.get_by_nickname("丙碟")
 ck("丙碟登記並掃好", d_c is not None and names(d_c["disk_id"]) == FILES_C)
 ck("甲、乙不受影響", names(did_a) == FILES_A and names(did_b) == FILES_B)
@@ -151,9 +164,11 @@ n_before = len(disks.list_disks())
 insert("DDDD-0004", "{GUID-D}", FILES_A, "甲", table=1)      # 甲的分割表，磁碟區換過
 e = entry()
 ck("★ 認得出是甲，但不會自動掃（舊清單會整份變成已消失）",
-   e["kind"] == "suspect" and e["disk"]["disk_id"] == did_a and "格式化" in e["why"], e["why"])
-target = e["disk"]["disk_id"]
-_r, out, asked = run(app._quick_go, e, inputs=["1", ""])
+   e.kind == "uncertain" and e.candidates == [did_a] and "格式化" in e.facts[0], str(e.facts))
+target = did_a
+_r, out, asked = go("0", "q")
+ck("★ 直接返回：甲的登記和清單都沒動", row(target) == a_row and names(target) == FILES_A)
+_r, out, asked = go("1", "0", "q")
 ck("★ 那一筆換成新的身分、沒有多出新登記",
    row(target)[:2] == ("DDDD-0004", "{GUID-D}") and len(disks.list_disks()) == n_before,
    str(row(target)))
@@ -161,31 +176,28 @@ ck("★ 那一筆換成新的身分、沒有多出新登記",
 ck.section("G) 整顆複製出來的碟（分割表、卷序號都相同）")
 insert("BBBB-0002", "{GUID-CLONE}", FILES_B, "乙")
 e = entry()
-ck("★ 不自動掃", e["kind"] == "suspect" and e["disk"]["disk_id"] == did_b, e["kind"])
-_r, out, asked = run(app._quick_go, e, inputs=["2", "乙的複製", ""])
+ck("★ 不自動掃", e.kind == "uncertain" and e.candidates == [did_b], e.kind)
+_r, out, asked = go("2", "1", "乙的複製", "0", "q")
 d_x = disks.get_by_nickname("乙的複製")
 ck("★ 選「另一顆」就登記成新碟並掃描", d_x is not None and names(d_x["disk_id"]) == FILES_B, out[-300:])
 for guid, did in (("{GUID-B}", did_b), ("{GUID-CLONE}", d_x["disk_id"])):
     insert("BBBB-0002", guid, FILES_B, "乙")
     e = entry()
     ck(f"★ 兩顆都登記過之後，{guid} 認得出是哪一顆（不會永遠無法確定）",
-       e["kind"] == "known" and e["disk"]["disk_id"] == did, e["kind"])
+       e.kind == "known" and e.disk_id == did, e.kind)
 
 ck.section("H) 選單停著的時候又換了一顆：不登記")
 insert("EEEE-0005", "{GUID-E}", ["e1.txt"], "乙")      # 標籤、容量像乙，其他都不同
 e = entry()
 n_before = len(disks.list_disks())
-_real_menu = app.ui.ask_menu
 
 
-def swap_then_new(*a, **k):
+def swap():
     insert("FFFF-0006", "{GUID-F}", ["f1.txt"], "己")
-    return "new"
+    return "1"
 
 
-app.ui.ask_menu = swap_then_new
-_r, out, asked = run(app._quick_go, e, inputs=["戊碟", ""])
-app.ui.ask_menu = _real_menu
+_r, out, asked = go("2", swap, "戊碟", "0", "q")
 ck("★ 沒有登記、說剛才變了", len(disks.list_disks()) == n_before and "剛才變了" in out)
 
 ck.section("I) 舊選單「偵測並登記」也走得到登記新碟")

@@ -28,13 +28,17 @@ _GRAY = "\x1b[90m"
 _RESET = "\x1b[0m"
 
 
-_reader: Callable[[], str] = input
+def _plain_read() -> str:
+    return input("\n  請選擇： ")
 
 
-def set_reader(read: Callable[[], str]) -> None:
-    """換掉所有選單讀輸入的方式（首頁用它一邊等輸入一邊看有沒有接上硬碟）。"""
+_reader: Callable[[], str] = _plain_read
+
+
+def set_reader(read: Callable[[], str] | None) -> None:
+    """換掉所有選單讀輸入的方式（首頁用它一邊等輸入一邊看有沒有接上硬碟）。None = 換回來。"""
     global _reader
-    _reader = read
+    _reader = read or _plain_read
 
 
 def _width() -> int:
@@ -98,6 +102,8 @@ def _read_choice(count: int, read) -> int | None:
             raw = (read or _reader)()
         except EOFError:
             raise Quit from None
+        except KeyboardInterrupt:
+            return None                 # Ctrl+C = 返回上一層
         value = normal(raw)
         if not value:
             continue
@@ -168,6 +174,8 @@ def _read_empty_pick(read) -> None:
             raw = (read or _reader)()
         except EOFError:
             raise Quit from None
+        except KeyboardInterrupt:
+            return None                 # Ctrl+C = 返回上一層
         value = normal(raw)
         if not value:
             continue
@@ -221,6 +229,8 @@ def pick_many(title, labels, read=None) -> list[int] | None:
             raw = (read or _reader)()
         except EOFError:
             raise Quit from None
+        except KeyboardInterrupt:
+            return None                 # Ctrl+C = 返回上一層
         value = normal(raw).lower().replace("、", ",")
         if not value:
             continue
