@@ -6,6 +6,8 @@ import sys
 import time
 import unicodedata
 
+from . import nav
+
 
 class ScanWatch:
     def __init__(self, getwch, kbhit, watcher, clock, ask, out, mount=None):
@@ -67,7 +69,7 @@ class ScanWatch:
 
     def _confirmed_stop(self) -> bool:
         answer = self.ask("要停止掃描嗎？進度會保存。1 停止　0 繼續")
-        return unicodedata.normalize("NFKC", str(answer)).strip() == "1"
+        return nav.normal(str(answer)) == "1"        # 注音鍵位也算
 
 
 def _same_mount(left, right) -> bool:

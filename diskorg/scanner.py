@@ -2153,7 +2153,7 @@ def scan(disk_id: int, mount: str, do_walk: bool = True,
             else:
                 return result
     if do_probe:
-        ui.section("第 2 段：探測檔案（雜湊／metadata／縮圖，可隨時 Ctrl+C 中斷）")
+        ui.section("第 2 段：探測檔案（雜湊／metadata／縮圖，可隨時按 Q 停止）")
         result["probe"] = probe_disk(disk_id, mount, limit=limit,
                                      retry_partial=retry_partial,
                                      on_tick=on_tick)

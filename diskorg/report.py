@@ -406,7 +406,7 @@ def _disputes_html() -> str:
         + '。<br>在這裡做的決定（例如「只留一份」）<b>只是註記</b>，'
         '不會刪任何東西，也不會解除保護。'
         + (f'<br>上次整理：{_h(built[:16].replace("T", " "))}' if built else
-           '<br><b>還沒整理過</b>——選單「爭議區」→「重新整理」。')
+           '<br><b>還沒整理過</b>——到「其他 → 紀錄 → 重複與風險清單 → 爭議區 → 其他 → 重新整理」。')
         + (f'<br>另有 {small:,} 組小於 {dz.MIN_BYTES // 1024}KB 的相同小檔'
            '（desktop.ini、Thumbs.db 之類）沒有列進來，它們照樣受一般規則保護。'
            if small else "")

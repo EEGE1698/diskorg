@@ -225,6 +225,19 @@ known = {" → ".join(p) for p in TABLE.values()}
 missing = [w for w in pages.WHERE.values()
            if not any(k.replace("選硬碟", "選這顆").startswith(w) for k in known)]
 ck("★ 畫面上會提到的位置（WHERE）都真的在選單裡", not missing, str(missing))
+spots = []
+for folder in ("diskorg", "scripts"):
+    for base, _dirs, files in os.walk(os.path.join(ROOT, folder)):
+        for f in files:
+            if f.endswith(".py"):
+                for n in ast.walk(ast.parse(open(os.path.join(base, f), encoding="utf-8").read())):
+                    if isinstance(n, ast.Constant) and isinstance(n.value, str):
+                        spots += [(f, x) for x in re.findall(r"「([^「」\n]+ → [^「」\n]+)」", n.value)]
+known |= {"已建檔的硬碟 → 選硬碟 → 更新掃描 → 完整重掃"}
+labels = {part for k in known for part in k.split(" → ")}
+spots = [x for x in spots if labels & set(x[1].split(" → "))]       # 句子裡的箭頭不是選單位置
+lost = [x for x in spots if not any(x[1].replace("選這顆", "選硬碟") in k for k in known)]
+ck(f"★ 程式裡每一句提到的選單位置（{len(spots)} 處）都真的存在", len(spots) >= 8 and not lost, str(lost))
 words = [f"{f}：{w}" for f in ("app.py", "pages.py", "home.py", "report.py", "disks.py", "scanner.py", "db.py")
          for n in ast.walk(ast.parse(open(os.path.join(ROOT, "diskorg", f), encoding="utf-8").read()))
          if isinstance(n, ast.Constant) and isinstance(n.value, str) and "\n" not in n.value

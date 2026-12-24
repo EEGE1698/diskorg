@@ -2251,7 +2251,7 @@ def _offer_external_restore() -> bool:
         why_not = _second_copy_problem(where, _vols)
         if why_not:
             ui.info(f"（{where}：{why_not}，所以這次先不把它設成以後的第二份；"
-                    "之後到「設定 → 編目備份的第二份」再選。）")
+                    "之後到「其他 → 備份與還原 → 第二份備份放哪裡」再選。）")
         elif ui.ask_yes_no(f"以後編目備份的第二份也放在 {where} 嗎？",
                            default=True, cancel=False):
             # 那個資料夾裡如果已經有識別檔（它本來就是這份編目的第二份），沿用它
