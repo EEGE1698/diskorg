@@ -8,7 +8,8 @@ import unicodedata
 
 
 class ScanWatch:
-    def __init__(self, getwch, kbhit, watcher, clock, ask, out):
+    def __init__(self, getwch, kbhit, watcher, clock, ask, out, mount=None):
+        self.mount = mount
         self.getwch = getwch
         self.kbhit = kbhit
         self.watcher = watcher
@@ -35,6 +36,8 @@ class ScanWatch:
                     if self.kbhit():
                         self.getwch()
                     continue
+                if key == "\x03":       # 緩衝區裡的 Ctrl+C 讀掉就沒了，要照樣算中斷
+                    raise KeyboardInterrupt
                 normalized = unicodedata.normalize("NFKC", key).casefold()
                 if normalized in ("q", "ㄆ"):
                     stop = True
@@ -48,9 +51,9 @@ class ScanWatch:
                     letter = str(mount)[:1].upper()
                     if kind == "plugged":
                         self.arrived.append(letter)
-                        self.out(f"{letter}: 已接上,回首頁後處理")
-                    elif kind == "unplugged" and _same_mount(mount, self._mount):
-                        self.out("硬碟已離線,掃描會暫停,已完成的部分會保存")
+                        self.out(f"{letter}: 已接上，回首頁後處理")
+                    elif kind == "unplugged" and _same_mount(mount, self.mount):
+                        self.out("硬碟已離線，掃描會暫停，已完成的部分會保存")
         except KeyboardInterrupt:
             raise
         except Exception as e:
@@ -63,12 +66,8 @@ class ScanWatch:
                 pass
 
     def _confirmed_stop(self) -> bool:
-        answer = self.ask("要停止掃描嗎?進度會保存。1 停止　0 繼續")
+        answer = self.ask("要停止掃描嗎？進度會保存。1 停止　0 繼續")
         return unicodedata.normalize("NFKC", str(answer)).strip() == "1"
-
-    @property
-    def _mount(self):
-        return getattr(self, "mount", None)
 
 
 def _same_mount(left, right) -> bool:
@@ -80,16 +79,18 @@ def for_console(mount) -> ScanWatch | None:
         return None
     try:
         import ctypes
-        handle = ctypes.windll.kernel32.GetStdHandle(-10)
-        mode = ctypes.c_uint()
-        if not ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetStdHandle.restype = ctypes.c_void_p
+        mode = ctypes.c_uint32()
+        if not kernel32.GetConsoleMode(ctypes.c_void_p(kernel32.GetStdHandle(-10)),
+                                       ctypes.byref(mode)):
             return None
         import msvcrt
         from .plugwatch import Watcher
-        watch = ScanWatch(
+        # 進度那一行沒有換行，提示要先換行才不會疊在上面
+        return ScanWatch(
             msvcrt.getwch, msvcrt.kbhit, Watcher(), time.monotonic,
-            input, print)
-        watch.mount = mount
-        return watch
+            lambda text: input(f"\n  {text}\n  請選擇： "),
+            lambda text: print(f"\n  {text}"), mount)
     except Exception:
         return None

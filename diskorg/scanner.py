@@ -2105,8 +2105,6 @@ def _keep_old_thumb(fid: int, dst: str) -> None:
 def scan(disk_id: int, mount: str, do_walk: bool = True,
          do_probe: bool = True, limit: int | None = None,
          retry_partial: bool = False, on_tick=None) -> dict:
-    if on_tick is not None and hasattr(on_tick, "mount"):
-        on_tick.mount = mount
     t0 = time.time()
     result: dict = {}
 

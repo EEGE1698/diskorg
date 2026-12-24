@@ -104,7 +104,7 @@ ck("探測中斷回報 interrupted", pr["probe"]["status"] == "interrupted", str
 
 watch, now, prompts = make_watch(["ｑ"], "0")
 watch.tick()
-ck("全形 Q 選繼續後只詢問一次", len(prompts) == 1 and "要停止掃描嗎?" in prompts[0], str(prompts))
+ck("全形 Q 選繼續後只詢問一次", len(prompts) == 1 and "要停止掃描嗎？" in prompts[0], str(prompts))
 watch, now, prompts = make_watch(["x"])
 watch.tick()
 ck("其他鍵被讀掉、不詢問", prompts == [])
@@ -177,5 +177,13 @@ scanner.scan(did_plain, mount_plain)
 ck("掃描中按 Q 選繼續，檔案清單與未按鍵相同",
    files(did_continue) == files(did_plain),
    str((files(did_continue), files(did_plain))))
+keys = ["\x03"]
+try:
+    ScanWatch(lambda: keys.pop(0), lambda: bool(keys), type("W", (), {"poll": lambda self: []})(), lambda: 1.0, lambda _t: "0",
+              lambda _t: None).tick()
+    stopped = False
+except KeyboardInterrupt:
+    stopped = True
+ck("緩衝區裡的 Ctrl+C 照樣算中斷，不會被吃掉", stopped)
 db.close()
-ck.finish()
+sys.exit(ck.finish())
