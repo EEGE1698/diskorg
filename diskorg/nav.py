@@ -12,6 +12,10 @@ class Quit(Exception):
     """使用者要求離開整個程式。"""
 
 
+class Redraw(Exception):
+    """讀輸入的中途去做了別的事（例如硬碟接上），畫面要重畫一次。"""
+
+
 @dataclass(frozen=True)
 class Item:
     label: str
@@ -27,6 +31,15 @@ _GRAY = "\x1b[90m"
 _RESET = "\x1b[0m"
 
 
+_reader: Callable[[], str] = input
+
+
+def set_reader(read: Callable[[], str]) -> None:
+    """換掉所有選單讀輸入的方式（首頁用它一邊等輸入一邊看有沒有接上硬碟）。"""
+    global _reader
+    _reader = read
+
+
 def _width() -> int:
     return max(1, ui._term_cols())
 
@@ -35,7 +48,7 @@ def _fit(text: object, width: int) -> str:
     return ui.clip(ui.printable(str(text)), max(0, width))
 
 
-def _normal(raw: str) -> str:
+def normal(raw: str) -> str:
     return unicodedata.normalize("NFKC", raw).strip().translate(_PHONETIC_KEYS)
 
 
@@ -85,10 +98,10 @@ def _print_invalid(count: int) -> None:
 def _read_choice(count: int, read) -> int | None:
     while True:
         try:
-            raw = read()
+            raw = (read or _reader)()
         except EOFError:
             raise Quit from None
-        value = _normal(raw)
+        value = normal(raw)
         if not value:
             continue
         if value.lower() == "q":
@@ -100,11 +113,11 @@ def _read_choice(count: int, read) -> int | None:
         _print_invalid(count)
 
 
-def choose(title, items, status=(), home=False, read=input) -> Item | None:
+def choose(title, items, status=(), home=False, read=None) -> Item | None:
     items = _menu_items(items)
     while True:
         current_status = status() if callable(status) else status
-        print(render(title, items, current_status, home=home))
+        print("\n" + render(title, items, current_status, home=home))
         number = _read_choice(len(items), read)
         if number is None:
             if home:
@@ -113,11 +126,14 @@ def choose(title, items, status=(), home=False, read=input) -> Item | None:
         return items[number - 1]
 
 
-def run(title, items, status=None, home=False, read=input) -> None:
+def run(title, items, status=None, home=False, read=None) -> None:
     while True:
         current_items = items() if callable(items) else items
         current_status = status() if callable(status) else status
-        selected = choose(title, current_items, current_status or (), home, read)
+        try:
+            selected = choose(title, current_items, current_status or (), home, read)
+        except Redraw:
+            continue
         if selected is None:
             return
         if selected.action is None:
@@ -129,18 +145,21 @@ def run(title, items, status=None, home=False, read=input) -> None:
 
 def _list_screen(title: str, labels) -> None:
     width = _width()
-    print(_fit(title, width))
+    print("\n" + _fit(title, width))
     for index, label in enumerate(labels, 1):
         prefix = f"  {index}  "
         print(prefix + _fit(label, max(0, width - ui.dwidth(prefix))))
     print("0 返回　Q 離開")
 
 
-def pick(title, labels, read=input) -> int | None:
+def pick(title, labels, read=None) -> int | None:
     labels = tuple(labels)
     while True:
         _list_screen(title, labels)
-        number = _read_choice(len(labels), read) if labels else _read_empty_pick(read)
+        try:
+            number = _read_choice(len(labels), read) if labels else _read_empty_pick(read)
+        except Redraw:
+            continue
         if number is None:
             return None
         return number
@@ -149,10 +168,10 @@ def pick(title, labels, read=input) -> int | None:
 def _read_empty_pick(read) -> None:
     while True:
         try:
-            raw = read()
+            raw = (read or _reader)()
         except EOFError:
             raise Quit from None
-        value = _normal(raw)
+        value = normal(raw)
         if not value:
             continue
         if value.lower() == "q":
@@ -197,15 +216,15 @@ def _bad_many(text: str, count: int) -> str | None:
     return None if picked else "請輸入有效的編號"
 
 
-def pick_many(title, labels, read=input) -> list[int] | None:
+def pick_many(title, labels, read=None) -> list[int] | None:
     labels = tuple(labels)
     while True:
         _list_screen(title, labels)
         try:
-            raw = read()
+            raw = (read or _reader)()
         except EOFError:
             raise Quit from None
-        value = _normal(raw).lower().replace("、", ",")
+        value = normal(raw).lower().replace("、", ",")
         if not value:
             continue
         if value == "q":

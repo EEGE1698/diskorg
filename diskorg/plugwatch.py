@@ -131,7 +131,7 @@ def wait_line(watcher: Watcher, reader: LineReader, *, countdown: Countdown | No
         events = watcher.poll()
         for kind, mount in events:
             if on_event and on_event(kind, mount) is True:
-                if kind == "plugged":
+                if kind != "unplugged":
                     if countdown.active:
                         if mount not in countdown._queue and mount != countdown.mount:
                             countdown._queue.append(mount)
