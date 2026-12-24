@@ -81,13 +81,10 @@ except nav.Quit:
 else:
     eof_quit = False
 ck("EOF 結束選單", eof_quit)
-try:
-    nav.choose("選", items, read=lambda: (_ for _ in ()).throw(KeyboardInterrupt()))
-except KeyboardInterrupt:
-    interrupted = True
-else:
-    interrupted = False
-ck("KeyboardInterrupt 往外傳", interrupted)
+ctrl_c = lambda: (_ for _ in ()).throw(KeyboardInterrupt())  # noqa: E731
+ck("Ctrl+C = 返回上一層，不會執行任何一項、也不會關掉程式",
+   nav.choose("選", items, read=ctrl_c) is None and nav.pick("選", ["甲"], read=ctrl_c) is None
+   and nav.pick_many("選", ["甲"], read=ctrl_c) is None)
 
 ck.section("C) run 動態選單與返回")
 states = iter(([nav.Item("第一次", lambda: None)],

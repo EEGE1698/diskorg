@@ -403,7 +403,7 @@ def _quick_scan(d, v: Volume) -> dict | None:
     if st["files"]:
         when = arrive.scan_date(d["scan_completed_at"])
         ui.info(f"上次已經編目 {st['files']:,} 檔" + (f"（{when} 掃完）" if when else "")
-                + f"。這次重新走訪一遍，只補測新增、有變動、上次沒測完的檔；"
+                + "。這次重新走訪一遍，只補測新增、有變動、上次沒測完的檔；"
                   "測過而且沒變的不重做。")
         if (d["scan_state"] or "never") != "done":
             ui.info(f"上次的狀態：{scanner.state_label(d['scan_state'])}，這次會接著跑。")
