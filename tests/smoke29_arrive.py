@@ -41,7 +41,8 @@ did = disks.register(registered, "測試碟")
 db.execute("INSERT INTO folder(disk_id,rel_path,path_key,parent_path,name,depth) "
            "VALUES(?, '文件', '文件', '', '文件', 1)", (did,))
 disks.update_disk(did, scan_state="done", walk_status="done",
-                  scan_completed_at="2026-12-24T12:30:00", free_bytes=300_000_000_000)
+                  scan_completed_at="2026-12-24T12:30:00", free_bytes=300_000_000_000,
+                  scanned_used_bytes=200_000_000_000)
 
 
 def snapshot():
@@ -96,9 +97,17 @@ ck.section("B) 已用空間三種說法與同一顆硬碟的其他分割區")
 more = arrive.classify(vol(free=250_000_000_000), [])
 less = arrive.classify(vol(free=350_000_000_000), [])
 same = arrive.classify(vol(free=300_050_000_000), [])
-ck("已用空間增加", any("已用空間比上次多" in fact for fact in more.facts), str(more.facts))
-ck("已用空間減少", any("已用空間比上次少" in fact for fact in less.facts), str(less.facts))
+ck("已用空間增加", any("已用空間比上次掃描多" in fact for fact in more.facts), str(more.facts))
+ck("已用空間減少", any("已用空間比上次掃描少" in fact for fact in less.facts), str(less.facts))
 ck("100 MB 內寫沒有明顯變化", "已用空間沒有明顯變化" in same.facts, str(same.facts))
+disks.touch_seen(did, vol(free=250_000_000_000))
+again = arrive.classify(vol(free=250_000_000_000), [])
+ck("★ 接上時更新過登記的剩餘空間，還是跟上次掃描比", any("已用空間比上次掃描多" in f for f in again.facts),
+   str(again.facts))
+disks.touch_seen(did, vol())
+disks.update_disk(did, scanned_used_bytes=None)
+ck("  以前的掃描沒記過已用空間：不比，也不亂說", not any("已用空間" in f for f in arrive.classify(vol(), []).facts))
+disks.update_disk(did, scanned_used_bytes=200_000_000_000)
 partition = vol(mount="J:\\", serial="VOL-2", guid="{ARRIVE-B}", sig=TABLE,
                 partition_offset=200_000_000_000)
 joined = arrive.classify(registered, [registered, partition])

@@ -13,7 +13,7 @@ from typing import Any, Iterable
 
 from .config import DB_PATH, ensure_dirs
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 SCHEMA_SQL = """
 -- 硬碟登記 -----------------------------------------------------------
@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS disk (
     table_id            TEXT,                   -- 分割表識別碼（v10），見 identity_v2
     disk_bytes          INTEGER,                -- 整顆硬碟的精確容量，跟 table_id 一起看
     partition_offset    INTEGER,                -- 磁碟區在硬碟上的起點：同一顆硬碟的兩個分割區靠它分開
+    scanned_used_bytes  INTEGER,                -- 上次走完整顆時的已用空間（free_bytes 每次接上都會更新，不能拿來比）
     walk_status         TEXT DEFAULT 'never',   -- 最後一次走訪的結果，見 scanner.STATES
     smart_serial        TEXT,                   -- smartctl 讀到的碟序號，健康檢查靠它認碟
     smart_type          TEXT,                   -- 有效的 smartctl -d 型別（USB 橋接用）
@@ -770,6 +771,11 @@ _V10_COLUMNS = [
     ("disk_health", "superseded_at", "TEXT"),
 ]
 
+# v10 -> v11：「已用空間比上次掃描多／少」
+_V11_COLUMNS = [
+    ("disk", "scanned_used_bytes", "INTEGER"),
+]
+
 # v4 -> v5：路徑大小寫、雜湊語意、硬連結
 _V5_COLUMNS = [
     ("file", "path_key", "TEXT"),
@@ -1064,6 +1070,10 @@ def _migrate(conn: sqlite3.Connection, from_version: int) -> None:
         conn.execute("UPDATE disk SET health_stale=1 WHERE disk_id IN"
                      " (SELECT disk_id FROM disk_health"
                      "  WHERE COALESCE(win_event_errors,0)>0)")
+    if from_version < 11:
+        # 舊的掃描沒記過，留 NULL = 不知道，畫面就不比
+        for table, name, coltype in _V11_COLUMNS:
+            _add_column_if_missing(conn, table, name, coltype)
 
 
 def _pathkey(rel) -> str:

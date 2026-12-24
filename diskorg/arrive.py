@@ -115,16 +115,16 @@ def classify(vol: Volume, online: list[Volume]) -> Arrival:
     scan_date = _scan_date(disk["scan_completed_at"])
     if scan_date:
         facts.append(f"上次掃描 {scan_date}")
-        old_used = _used(disk["capacity_bytes"], disk["free_bytes"])
+        old_used = disk["scanned_used_bytes"]
         now_used = _used(vol.capacity_bytes, vol.free_bytes)
         if old_used is not None and now_used is not None:
             delta = now_used - old_used
             if abs(delta) < 100 * 1024 * 1024:
                 facts.append("已用空間沒有明顯變化")
             elif delta > 0:
-                facts.append(f"已用空間比上次多 {_size(delta)}")
+                facts.append(f"已用空間比上次掃描多 {_size(delta)}")
             else:
-                facts.append(f"已用空間比上次少 {_size(-delta)}")
+                facts.append(f"已用空間比上次掃描少 {_size(-delta)}")
     elif disk["scan_state"] != "incomplete":
         facts.append("尚未掃描")
     if disk["scan_state"] == "incomplete":

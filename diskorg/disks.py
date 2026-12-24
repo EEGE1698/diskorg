@@ -189,6 +189,7 @@ def update_disk(disk_id: int, **fields) -> None:
         "smart_serial", "smart_type", "health_verdict", "health_checked_at",
         "volume_guid", "disk_serial", "walk_status",
         "table_id", "disk_bytes", "partition_offset", "health_stale",
+        "scanned_used_bytes",
     }
     sets, vals = [], []
     for k, v in fields.items():

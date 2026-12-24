@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
 import stat
 import sys
@@ -2101,6 +2102,13 @@ def _keep_old_thumb(fid: int, dst: str) -> None:
         db.log_error(None, None, dst, "thumb-keep", str(e), "其他")
 
 
+def _note_used_space(disk_id: int, mount: str) -> None:
+    try:
+        disks.update_disk(disk_id, scanned_used_bytes=shutil.disk_usage(mount).used)
+    except OSError:
+        disks.update_disk(disk_id, scanned_used_bytes=None)     # 不知道就不要留著更早的
+
+
 # ================================================================ 對外入口
 def scan(disk_id: int, mount: str, do_walk: bool = True,
          do_probe: bool = True, limit: int | None = None,
@@ -2123,6 +2131,8 @@ def scan(disk_id: int, mount: str, do_walk: bool = True,
         ui.section("第 1 段：走訪目錄（快，只讀目錄資訊）")
         result["walk"] = walk_disk(disk_id, mount, on_tick=on_tick)
         st = result["walk"]["status"]
+        if st == "done":
+            _note_used_space(disk_id, mount)
         if cfg_backup.get("after_each_disk", True) and st == "done":
             ok2, msg2, _ = db.backup_catalog(reason="walked")
             if ok2:

@@ -185,5 +185,7 @@ try:
 except KeyboardInterrupt:
     stopped = True
 ck("緩衝區裡的 Ctrl+C 照樣算中斷，不會被吃掉", stopped)
+ck("走完整顆會記下當時的已用空間",
+   (disks.get_disk(did_plain)["scanned_used_bytes"] or 0) > 0)
 db.close()
 sys.exit(ck.finish())
